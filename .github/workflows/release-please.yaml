@@ -112,6 +112,17 @@ on:
         description: 'Whether to notify Slack on release creation or failure'
         required: false
         default: 'true'
+      target-branch:
+        type: string
+        description: >-
+          Branch to release from and open release PRs against. Empty means the
+          repository's default branch. Set it to release from a maintenance
+          branch, for example `release/v1.2.x`, usually to
+          `github.ref_name` in a workflow triggered on that branch.
+          Dependency upgrades are skipped for such releases, since they would
+          move the default branch onto an older release line.
+        required: false
+        default: ''
     outputs:
       releases_created:
         description: "Whether release-please created a new GitHub releases."
@@ -175,6 +186,8 @@ jobs:
           token: ${{ steps.app_token.outputs.token }}
           config-file: ${{ inputs.config }}
           manifest-file: ${{ inputs.manifest }}
+          # The action treats an empty value as unset and uses the default branch.
+          target-branch: ${{ inputs.target-branch }}
 
       - name: Release notification
         if: ${{ steps.release.outputs.releases_created == 'true' && inputs.notify-slack == 'true' }}
@@ -358,7 +371,7 @@ jobs:
     needs: [release-please, publish-crates]
     name: Upgrade dependencies
     runs-on: ubuntu-latest
-    if: ${{ needs.release-please.outputs.releases_created == 'true' && inputs.upgrade-dependencies == 'true' }}
+    if: ${{ needs.release-please.outputs.releases_created == 'true' && inputs.upgrade-dependencies == 'true' && inputs.target-branch == '' }}
     steps:
       # `owner` widens the token scope to all repositories the App is installed on,
       # so the checkout can fetch private submodules.
