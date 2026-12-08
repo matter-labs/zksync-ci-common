@@ -1,0 +1,26 @@
+name: Cargo deny fix CI
+
+on:
+  pull_request:
+    paths:
+      - cargo-deny-fix/**
+      - .github/workflows/cargo-deny-fix*.yaml
+  push:
+    branches: [main]
+    paths:
+      - cargo-deny-fix/**
+      - .github/workflows/cargo-deny-fix*.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - run: python3 -m unittest discover -s cargo-deny-fix -v

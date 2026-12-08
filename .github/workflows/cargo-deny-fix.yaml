@@ -1,0 +1,444 @@
+# Runs cargo-deny on every Cargo workspace of the calling repository. When the findings are not
+# already covered by an open fix PR or tracking issue, Claude updates manifests and lockfiles and,
+# for what no update can fix, adds a justified entry to the workspace's deny.workspace.toml. The
+# result is published as a PR for a maintainer to review, or as an issue if nothing could be
+# changed. Nothing is merged.
+#
+# Each workspace is checked against the repository's root deny.toml followed by its own
+# deny.workspace.toml, so the root file must not define the tables those entries go in.
+#
+# `fix` reads untrusted input and holds only the Anthropic key. `publish` holds the credential
+# that can write to the repository. It takes nothing from `fix` but the report and the manifests,
+# lockfiles and deny.workspace.toml of the failing workspaces, and validates what changed in them.
+name: Cargo deny fix
+
+on:
+  workflow_call:
+    inputs:
+      workspaces:
+        description: Space-separated workspace directories, each with a deny.workspace.toml
+        required: true
+        type: string
+      deny-arguments:
+        description: cargo-deny arguments, the same as the repository's pull request check
+        required: false
+        type: string
+        default: --all-features check --allow unmaintained --hide-inclusion-graph
+      cargo-deny-version:
+        description: cargo-deny version, the same as the repository's pull request check
+        required: true
+        type: string
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
+      MATTERLABS_BOTS_APP_ID:
+        required: true
+      MATTERLABS_BOTS_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WORKSPACES: ${{ inputs.workspaces }}
+  DENY_CHECK: ${{ inputs.deny-arguments }}
+  CARGO_DENY: cargo-deny@${{ inputs.cargo-deny-version }}
+  LABEL: cargo-deny-fix
+  MODEL: claude-opus-4-8
+  CACHE_KEY: cargo-git-db-${{ github.run_id }}-${{ github.run_attempt }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    outputs:
+      failed_dirs: ${{ steps.check.outputs.failed_dirs }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+      pr: ${{ steps.open.outputs.pr }}
+      issue: ${{ steps.open.outputs.issue }}
+      run_fix: ${{ steps.open.outputs.run_fix }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@43aecc8d72668fbcfe75c31400bc4f890f1c5853 # v2.83.2
+        with:
+          tool: ${{ env.CARGO_DENY }}
+
+      - name: Mint a read-only token for the private git dependencies
+        id: git_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.MATTERLABS_BOTS_APP_ID }}
+          private-key: ${{ secrets.MATTERLABS_BOTS_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+
+      - name: Give cargo access to the private git dependencies
+        env:
+          TOKEN: ${{ steps.git_token.outputs.token }}
+        run: |
+          git config --global credential.helper store
+          echo "https://x-access-token:${TOKEN}@github.com" > ~/.git-credentials
+
+      - name: Install the pinned toolchains
+        run: |
+          for dir in $WORKSPACES; do
+            (cd "$dir" && rustup toolchain install)
+          done
+
+      # The config path is absolute: cargo-deny resolves a relative one against a different
+      # directory depending on its version, and falls back to its default config when the file is
+      # missing.
+      #
+      # The fingerprint covers the code, advisory ID and crates of every error, not lockfile
+      # positions or advisory text, which is edited after publication. Errors without an advisory,
+      # such as `unlicensed`, have no labels and are keyed by their message.
+      - name: Check every workspace
+        id: check
+        run: |
+          read -ra deny_check <<< "$DENY_CHECK"
+          failed=()
+          findings="$RUNNER_TEMP/findings"
+          : > "$findings"
+          for dir in $WORKSPACES; do
+            status=0
+            mkdir -p "$dir/target"
+            cat deny.toml "$dir/deny.workspace.toml" > "$dir/target/deny.toml"
+            (cd "$dir" && cargo-deny --format json "${deny_check[@]}" --config "$PWD/target/deny.toml") \
+              2> "$RUNNER_TEMP/diagnostics" || status=$?
+            if [[ $status -eq 0 ]]; then
+              continue
+            fi
+            errors=$(jq -cSR 'fromjson? | select(.type == "diagnostic" and .fields.severity == "error") | .fields
+              | {code, id: .advisory.id, spans: [.labels[]?.span]} + (if .advisory then {} else {message} end)' \
+              "$RUNNER_TEMP/diagnostics" | LC_ALL=C sort)
+            if [[ -z "$errors" ]]; then
+              cat "$RUNNER_TEMP/diagnostics"
+              echo "::error::cargo-deny failed in $dir without reporting a finding"
+              exit 1
+            fi
+            echo "::group::$dir"
+            jq -r '"\(.code) \(.id // .message) \(.spans | join(", "))"' <<< "$errors"
+            echo "::endgroup::"
+            failed+=("$dir")
+            printf '%s\n%s\n' "$dir" "$errors" >> "$findings"
+          done
+          echo "failed_dirs=${failed[*]}" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$(sha256sum "$findings" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # A fix PR or tracking issue carries `<!-- cargo-deny-fix base=<branch> fingerprint=<sha256> -->`.
+      # An open fix PR that anyone but the bot committed to is left alone until it is merged or closed.
+      - name: Find the open fix PR and tracking issue for this branch
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_DIRS: ${{ steps.check.outputs.failed_dirs }}
+          FINGERPRINT: ${{ steps.check.outputs.fingerprint }}
+        run: |
+          open=$({
+            gh pr list --state open --label "$LABEL" --json number,body,url
+            gh issue list --state open --label "$LABEL" --json number,body,url
+          } | jq -s --arg base "cargo-deny-fix base=$GITHUB_REF_NAME " 'add | map(select(.body | contains($base)))')
+          covered=$(jq --arg fingerprint "fingerprint=$FINGERPRINT " 'any(.body | contains($fingerprint))' <<< "$open")
+          pr=$(jq -r 'map(select(.url | contains("/pull/")))[0].number // empty' <<< "$open")
+          human=""
+          if [[ -n "$pr" ]]; then
+            human=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/commits" --jq '.[] | select(.author.type != "Bot") | .sha')
+          fi
+          run_fix=false
+          if [[ -n "$FAILED_DIRS" && "$covered" != true && -z "$human" ]]; then
+            run_fix=true
+          fi
+          {
+            echo "pr=$pr"
+            echo "issue=$(jq -r 'map(select(.url | contains("/issues/")))[0].number // empty' <<< "$open")"
+            echo "run_fix=$run_fix"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Close the tracking issue once every workspace passes
+        if: steps.check.outputs.failed_dirs == '' && steps.open.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ steps.open.outputs.issue }}
+        run: gh issue close "$ISSUE" --comment "cargo-deny passes on \`$GITHUB_REF_NAME\` again."
+
+      # `fix` has no credential for the private repositories and resolves them from this copy. A
+      # cache entry, unlike an artifact, cannot be downloaded with read access to the repository.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.open.outputs.run_fix == 'true'
+        with:
+          path: ~/.cargo/git/db
+          key: ${{ env.CACHE_KEY }}
+
+  fix:
+    needs: detect
+    if: needs.detect.outputs.run_fix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      FAILED_DIRS: ${{ needs.detect.outputs.failed_dirs }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@43aecc8d72668fbcfe75c31400bc4f890f1c5853 # v2.83.2
+        with:
+          tool: ${{ env.CARGO_DENY }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/git/db
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cargo-deny-fix-engine
+          sparse-checkout: cargo-deny-fix
+          persist-credentials: false
+
+      # Out of the checked-out repository, so it is neither readable by Claude nor part of the change.
+      - name: Move the prompt and validator out of the repository
+        run: |
+          mv .cargo-deny-fix-engine/cargo-deny-fix "$RUNNER_TEMP/engine"
+          rm -rf .cargo-deny-fix-engine
+
+      - name: Install the pinned toolchains
+        run: |
+          for dir in $FAILED_DIRS; do
+            (cd "$dir" && rustup toolchain install)
+          done
+
+      # Shadows `cargo` for the Claude session: only subcommands that never build or run
+      # dependency code, no config overrides, and no API key in cargo's environment. `cargo deny`
+      # checks against the shared policy followed by the workspace's deny.workspace.toml. Cargo
+      # loads `.cargo/config.toml`, which can set a rustc wrapper, from the directory it runs in,
+      # and cargo-deny runs cargo from the manifest's directory, so both must stay in the repository.
+      - name: Restrict cargo
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/cargo" << 'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            deny | update | tree | metadata) ;;
+            *) echo "cargo $1 is not permitted" >&2; exit 1 ;;
+          esac
+          case "$(pwd -P)/" in
+            "$(cd "$GITHUB_WORKSPACE" && pwd -P)"/*) ;;
+            *) echo "run cargo inside the repository" >&2; exit 1 ;;
+          esac
+          for arg in "$@"; do
+            case "$arg" in
+              --config* | --manifest-path* | -Z*) echo "cargo $arg is not permitted" >&2; exit 1 ;;
+            esac
+          done
+          if [[ "$1" == deny ]]; then
+            if [[ ! -f deny.workspace.toml ]]; then
+              echo "run cargo deny from a workspace directory" >&2
+              exit 1
+            fi
+            mkdir -p target
+            cat "$GITHUB_WORKSPACE/deny.toml" deny.workspace.toml > target/deny.toml
+            set -- "$@" --config "$PWD/target/deny.toml"
+          fi
+          exec env -u ANTHROPIC_API_KEY "$HOME/.cargo/bin/cargo" "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/cargo"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Render the prompt
+        run: envsubst "\$FAILED_DIRS \$DENY_CHECK" < "$RUNNER_TEMP/engine/prompt.md" > "$RUNNER_TEMP/prompt.md"
+
+      # The path rules are absolute: a relative one stops matching once the session changes
+      # directory.
+      - name: Fix the findings with Claude
+        id: claude
+        uses: anthropics/claude-code-action/base-action@fa2b2666b747000bf42767d1f332065b375e3c8f # v1.0.214
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          show_full_output: "false"
+          claude_args: >-
+            --model ${{ env.MODEL }}
+            --max-turns 200
+            --max-budget-usd 20
+            --permission-mode dontAsk
+            --setting-sources user
+            --tools "Read,Glob,Grep,Edit,Write,Bash"
+            --allowedTools "Read(/${{ github.workspace }}/**),
+            Edit(/${{ github.workspace }}/**/Cargo.toml),
+            Edit(/${{ github.workspace }}/*/deny.workspace.toml),
+            Edit(/${{ github.workspace }}/cargo-deny-report.md),
+            Bash(cd *), Bash(cargo *)"
+          prompt_file: ${{ runner.temp }}/prompt.md
+
+      - name: Show denied tool calls
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: >-
+          jq -r '.[] | select(.type == "result") | .permission_denials[]?
+          | "\(.tool_name): \(.tool_input.file_path // .tool_input.command // "")"' "$EXECUTION_FILE"
+
+      - name: Require the report
+        run: test -s cargo-deny-report.md
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-deny-fix
+          path: |
+            cargo-deny-report.md
+            */deny.workspace.toml
+            */Cargo.lock
+            **/Cargo.toml
+          retention-days: 1
+
+  publish:
+    needs: [detect, fix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      FAILED_DIRS: ${{ needs.detect.outputs.failed_dirs }}
+      PR: ${{ needs.detect.outputs.pr }}
+      ISSUE: ${{ needs.detect.outputs.issue }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cargo-deny-fix-engine
+          sparse-checkout: cargo-deny-fix
+          persist-credentials: false
+
+      # Out of the checked-out repository, so it is neither readable by Claude nor part of the change.
+      - name: Move the prompt and validator out of the repository
+        run: |
+          mv .cargo-deny-fix-engine/cargo-deny-fix "$RUNNER_TEMP/engine"
+          rm -rf .cargo-deny-fix-engine
+
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: cargo-deny-fix
+          path: ${{ runner.temp }}/fix
+
+      # Only the manifests, lockfiles and deny.workspace.toml of the failing workspaces are taken
+      # from the artifact, and validate.py limits what may change inside them.
+      - name: Apply the fix
+        id: fix
+        env:
+          FINGERPRINT: ${{ needs.detect.outputs.fingerprint }}
+        run: |
+          cd "$RUNNER_TEMP/fix"
+          for dir in $FAILED_DIRS; do
+            find "$dir" -type f \( -name Cargo.toml -o -name Cargo.lock -o -name deny.workspace.toml \) \
+              -exec cp --parents {} "$GITHUB_WORKSPACE" \;
+          done
+          (cd "$GITHUB_WORKSPACE" && python3 "$RUNNER_TEMP/engine/validate.py")
+          printf '\n<!-- cargo-deny-fix base=%s fingerprint=%s -->\n' "$GITHUB_REF_NAME" "$FINGERPRINT" \
+            >> cargo-deny-report.md
+          echo "REPORT=$PWD/cargo-deny-report.md" >> "$GITHUB_ENV"
+          if [[ -n "$(git -C "$GITHUB_WORKSPACE" status --porcelain)" ]]; then
+            echo "branch=cargo-deny-fix/${GITHUB_REF_NAME//\//-}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure the label exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh label create "$LABEL" --description "cargo-deny findings and their automated fixes" --force
+
+      - name: Mint a token that can open the pull request
+        id: app_token
+        if: steps.fix.outputs.branch != ''
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.MATTERLABS_BOTS_APP_ID }}
+          private-key: ${{ secrets.MATTERLABS_BOTS_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Create the fix branch
+        if: steps.fix.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          BRANCH: ${{ steps.fix.outputs.branch }}
+        run: gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$GITHUB_SHA"
+
+      # Commits through the GitHub API, which signs the commit.
+      - name: Commit the fix
+        if: steps.fix.outputs.branch != ''
+        uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
+        with:
+          commit_message: "fix(deps): resolve cargo-deny findings"
+          repo: ${{ github.repository }}
+          branch: ${{ steps.fix.outputs.branch }}
+        env:
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token }}
+
+      - name: Open the pull request
+        id: pr
+        if: steps.fix.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          BRANCH: ${{ steps.fix.outputs.branch }}
+        run: |
+          url=$(gh pr create --base "$GITHUB_REF_NAME" --head "$BRANCH" --label "$LABEL" \
+            --title "fix(deps): resolve cargo-deny findings" --body-file "$REPORT")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          # A PR someone else committed to after `detect` ran is left open.
+          if [[ -n "$PR" ]]; then
+            human=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/commits" --jq '.[] | select(.author.type != "Bot") | .sha')
+            if [[ -z "$human" ]]; then
+              gh pr close "$PR" --delete-branch --comment "Superseded by $url."
+            fi
+          fi
+
+      - name: Update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          if [[ -n "$PR_URL" ]]; then
+            if [[ -n "$ISSUE" ]]; then
+              gh issue close "$ISSUE" --comment "Superseded by $PR_URL."
+            fi
+          elif [[ -n "$ISSUE" ]]; then
+            gh issue edit "$ISSUE" --body-file "$REPORT"
+          else
+            gh issue create --label "$LABEL" --body-file "$REPORT" \
+              --title "cargo-deny findings on $GITHUB_REF_NAME need a decision"
+          fi
+
+  # The cache entry holds private dependency sources and is not kept after the run.
+  cleanup:
+    needs: [detect, fix]
+    if: always() && needs.detect.outputs.run_fix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the cargo git cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "$CACHE_KEY"
