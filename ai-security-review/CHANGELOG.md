@@ -9,7 +9,13 @@ Pre-release review fixes:
 
 - Update the Claude Code CLI used by the reviewer and verifier from 2.1.296 to 2.1.346.
 - Publish the full text of each verified HIGH in its own PR comment so reviewers can still read it after a clean rerun.
-  Link to the verification attempt and request confirmation when the same HIGH returns on another commit.
+  List each recorded HIGH once in the summary and link to a full index on longer reviews. A HIGH that arrives late
+  refreshes the history while preserving the current commit's verdict. On public PRs, suppress new finding notes from a
+  late run if a force-push removed its reviewed commit.
+- Bind published verdicts to the reviewed head, base commit, and target branch. The caller examples trigger a fresh
+  review on retargeting. Existing callers need to adopt the edited-event trigger.
+- Keep each verification attempt's complete result artifact. A successful publication retry clears download failures for
+  the same verification. If publication stops, redacted HIGH excerpts stay readable on the PR after artifact expiry.
 - Distinguish recorded npm workspace links from Git shorthand and remote URLs before suggesting a source approval.
 - Identify the failed review stage in the PR and completion check when upstream work produces no result.
 

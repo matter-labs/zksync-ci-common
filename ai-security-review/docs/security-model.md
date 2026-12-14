@@ -249,9 +249,12 @@ terms; the engine makes no universal retention promise. GitHub artifacts use the
 > vulnerabilities in deployed code privately, not in a public PR.**
 
 Comments, summaries, and artifacts inherit the consumer repository's visibility. A published HIGH comment keeps the full
-finding, including evidence and the attack scenario, after a clean rerun or artifact expiry. Plans contain source
-patches, canonical paths, dependency context, and bounded base snapshots. Sanitized diagnostics omit raw transcripts and
-arbitrary error text, but other artifacts still contain repository data.
+finding, including evidence and the attack scenario, after a clean rerun or artifact expiry. The publisher first saves
+redacted excerpts for all pending HIGHs in one comment. Before posting the excerpts and each individual note on a public
+PR, it checks the target branch and both commit IDs. For an older head it also verifies ancestry. A push can occur
+between the final check and the separate GitHub comment request. A force-push can stop subsequent posts while previously
+published excerpts remain visible. Plans include source patches, canonical paths, dependency context, and bounded base
+snapshots. Sanitized diagnostics omit raw transcripts and arbitrary error text.
 
 <details>
 <summary>Sanitized session error classification</summary>

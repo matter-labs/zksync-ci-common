@@ -1,7 +1,13 @@
 import path from "node:path";
 import { compareStrings } from "./ordering.mjs";
 import { assert } from "./assert.mjs";
-import { assertCommentBody, COMMENT_MARKER, MAX_COMMENT_BYTES } from "./comment-contract.mjs";
+import {
+  assertCommentBody,
+  COMMENT_MARKER,
+  MAX_COMMENT_BYTES,
+  MAX_HISTORY_BYTES,
+  summaryHistory
+} from "./comment-contract.mjs";
 import { redactSecretMaterial } from "./redaction.mjs";
 
 export const PLAN_ROOT_TOKEN = "{{PLAN_ROOT}}";
@@ -31,13 +37,16 @@ function safeMarkdownText(value) {
     .trim();
 }
 
-function renderLocation(file, line) {
-  const displayedFile = redactSecretMaterial(file).replace(/[\r\n]/gu, " ");
-  const text = `${displayedFile}:${line}`;
+export function markdownCode(text) {
   const runs = text.match(/`+/gu) ?? [];
   const fence = "`".repeat(1 + Math.max(0, ...runs.map((run) => run.length)));
   const pad = /[^ ]/u.test(text) && /^[ `]|[ `]$/u.test(text) ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+function renderLocation(file, line) {
+  const displayedFile = redactSecretMaterial(file).replace(/[\r\n]/gu, " ");
+  return markdownCode(`${displayedFile}:${line}`);
 }
 
 export function renderFinding(finding) {
@@ -73,7 +82,15 @@ function commentFooter(omittedFindings, failOnFindings) {
   ];
 }
 
-export function renderComment(result, historyNotice = "") {
+export function displayRef(ref) {
+  return markdownCode(
+    redactSecretMaterial(ref)
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .slice(0, 256)
+  );
+}
+
+export function renderComment(result, historyNotice, comparison) {
   assert(Array.isArray(result.findings), "comment findings must be an array");
   assert(
     result.fail_on_findings === undefined || typeof result.fail_on_findings === "boolean",
@@ -97,15 +114,31 @@ export function renderComment(result, historyNotice = "") {
     runLink = `[Workflow run](${result.run_url}).`;
   }
 
+  const count = result.findings.length;
+  const noun = count === 1 ? "finding" : "findings";
+  const history =
+    historyNotice === undefined
+      ? ""
+      : summaryHistory(
+          comparison.scope,
+          historyNotice,
+          result.findings.filter((finding) => finding.severity === "HIGH").map((finding) => finding.fingerprint)
+        );
+  const reserved = history ? MAX_HISTORY_BYTES - Buffer.byteLength(history) : 0;
+  const verdict = count
+    ? `Found ${count} high-confidence security ${noun}.`
+    : "No reportable security findings were identified. This is not a guarantee that the change is secure.";
   const lines = [
     COMMENT_MARKER,
+    ...(comparison?.stamp ? [comparison.stamp] : []),
     "## AI security review",
     "",
-    ...(historyNotice ? [historyNotice, ""] : []),
-    result.findings.length
-      ? `Found ${result.findings.length} high-confidence security ${result.findings.length === 1 ? "finding" : "findings"}.`
-      : "No reportable security findings were identified. This is not a guarantee that the change is secure.",
+    history ? `This run reported ${count} verified ${noun}.` : verdict,
     ...(result.head_sha ? [`Reviewed commit: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`] : []),
+    ...(history
+      ? [`Reviewed base: \`${safeMarkdownText(result.base_sha.slice(0, 12))}\` on ${displayRef(comparison.baseRef)}.`]
+      : []),
+    ...(history ? ["", history, ""] : []),
     ...(Array.isArray(result.eligible_files) && Array.isArray(result.reviewed_units)
       ? [`Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`]
       : []),
@@ -163,7 +196,7 @@ export function renderComment(result, historyNotice = "") {
     const section = [renderFinding(finding), ""];
     const remaining = result.findings.length - renderedFindings - 1;
     const projected = [...lines, ...section, ...commentFooter(remaining, result.fail_on_findings)].join("\n");
-    if (Buffer.byteLength(projected, "utf8") > MAX_COMMENT_BYTES) {
+    if (Buffer.byteLength(projected, "utf8") + reserved > MAX_COMMENT_BYTES) {
       break;
     }
     lines.push(...section);

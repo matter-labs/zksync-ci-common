@@ -2,12 +2,12 @@ name: AI Security Review
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions: {}
 
 concurrency:
-  group: ai-security-review-caller-${{ github.event.pull_request.number }}
+  group: ai-security-review-caller-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -15,6 +15,7 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
+      (github.event.action != 'edited' || github.event.changes.base != null) &&
       github.actor != 'dependabot[bot]'
     permissions:
       contents: read

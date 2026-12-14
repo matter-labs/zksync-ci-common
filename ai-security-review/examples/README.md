@@ -5,12 +5,12 @@ engine SHA.
 
 ## Caller Templates
 
-| Template                                        | Trigger policy                                                                                   |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [pull-requests](callers/pull-requests.yaml)     | Every non-draft, same-repository PR on opening, reopening, pushes, and readiness.                |
-| [labelled-drafts](callers/labelled-drafts.yaml) | Same-repository PRs carrying `ai-security-review`, including drafts.                             |
-| [merge-queue](callers/merge-queue.yaml)         | Non-draft, same-repository PRs plus merge-group changes.                                         |
-| [required-review](callers/required-review.yaml) | Same coverage as merge-queue, with finding enforcement and a check that rejects skipped reviews. |
+| Template                                        | Trigger policy                                                                                 |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [pull-requests](callers/pull-requests.yaml)     | Every non-draft, same-repository PR on opening, reopening, pushes, readiness, and retargeting. |
+| [labelled-drafts](callers/labelled-drafts.yaml) | Same-repository PRs carrying `ai-security-review`, including drafts.                           |
+| [merge-queue](callers/merge-queue.yaml)         | Non-draft, same-repository PRs plus merge-group changes.                                       |
+| [required-review](callers/required-review.yaml) | Eligible PRs on all edits and merge-group changes, with an enforced findings check.            |
 
 Pass the selected template name as the generator's final argument during
 [caller creation](../README.md#create-a-repository-caller). Install one caller only. Templates contain
@@ -21,9 +21,15 @@ All templates use federation and skip fork and Dependabot-triggered PR runs. Oth
 exclusion. Active reviews finish while the newest pending run is retained. Labels and draft eligibility belong to the
 caller, not the engine.
 
-The labelled-drafts template runs when `ai-security-review` is added, and on opening, reopening, or pushes while it is
-present. Unrelated labels and marking a draft ready do not repeat a review; removing the label does not cancel an active
-run.
+When upgrading an existing caller, add the template's `edited` activity type and condition so changing a PR's target
+branch starts a fresh review. The advisory templates skip title and description edits and give those events a separate
+concurrency group so they cannot displace a queued review. The required template reviews every eligible edit so its
+required check always has a review result. A base branch advancing on its own may require a new PR event to trigger a
+fresh review.
+
+The labelled-drafts template runs when `ai-security-review` is added, and on opening, reopening, pushes, or base changes
+while it is present. Unrelated labels and marking a draft ready do not repeat a review; removing the label does not
+cancel an active run.
 
 See [authentication](../docs/authentication.md) for API-key wiring and [required review](../docs/required-review.md) for
 finding enforcement, rulesets, and bot/fork recovery paths.

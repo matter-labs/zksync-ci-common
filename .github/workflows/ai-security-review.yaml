@@ -320,6 +320,8 @@ jobs:
     needs: [prepare_cli, prepare, review]
     outputs:
       finding_count: ${{ steps.verify.outputs.finding_count }}
+      result_artifact_id: ${{ steps.result.outputs.artifact-id }}
+      verification_attempt: ${{ github.run_attempt }}
     if: >-
       always() &&
       needs.prepare_cli.result == 'success' &&
@@ -476,10 +478,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload complete review result
+        id: result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ai-security-review-result-${{ github.run_id }}
-          overwrite: true
+          name: ai-security-review-result-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
           path: ${{ runner.temp }}/ai-security-review-result
           retention-days: ${{ env.AI_SECURITY_REVIEW_ARTIFACT_RETENTION_DAYS }}
 
@@ -545,22 +548,28 @@ jobs:
           fi
 
       - name: Download complete review result
-        if: needs.verify.result == 'success'
+        if: needs.verify.result == 'success' && needs.verify.outputs.result_artifact_id != ''
         id: download
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ai-security-review-result-${{ github.run_id }}
+          artifact-ids: ${{ needs.verify.outputs.result_artifact_id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/ai-security-review-result
 
       - name: Update security review comment
         env:
+          DOWNLOAD_RESULT: ${{ steps.download.outcome }}
+          VERIFICATION_ATTEMPT: ${{ needs.verify.outputs.verification_attempt }}
           PREPARE_CLI_RESULT: ${{ needs.prepare_cli.result }}
           PREPARE_RESULT: ${{ needs.prepare.result }}
           HAS_BATCHES: ${{ needs.prepare.outputs.has_batches }}
           REVIEW_RESULT: ${{ needs.review.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FINDING_COUNT: ${{ needs.verify.outputs.finding_count }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}

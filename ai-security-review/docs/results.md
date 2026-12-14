@@ -1,7 +1,7 @@
 # Understand a Review Result
 
 For PR authors and reviewers; start with the AI security review comment or its linked Actions run and check that the
-reviewed commit matches your PR head.
+reviewed head, target branch, and base commit match your PR.
 
 > **Public repositories:** Review comments and candidate artifacts can expose attack details, including issues later
 > rejected by verification. **If a finding affects deployed code, fix it privately, not in a public PR.** See
@@ -13,29 +13,40 @@ A completed review identifies the reviewed commit, coverage, verified findings, 
 candidate verification ran. It also states the active finding policy. No findings means that no reportable finding
 survived this run's review and filtering; see the [security limitations](security-model.md#limitations).
 
-The summary shows the latest published review. The first time the engine publishes a verified HIGH, it also posts the
-full finding in a separate PR comment. That comment keeps the original title, location, explanation, evidence, attack
-scenario, impact, and suggested fix. It includes a checkbox and a link to the verification attempt. A clean rerun
+For a given head, base commit, and target branch, the summary keeps the newest published verdict from the same caller
+workflow. An older run or verification attempt can add to its finding history. The first time the engine publishes a
+verified HIGH, it also posts the full finding in a separate PR comment. That comment keeps the original title, location,
+explanation, evidence, attack scenario, impact, and suggested fix. It links to the verification attempt. A clean rerun
 updates the summary. The full finding stays in the original comment, even after the result artifact expires.
 
 Before posting, the publisher renders the stored result again. The text must match the saved comment exactly. A
 compatible result without an attempt number links to the workflow run. A formatting difference between engine versions
-can cause publication to fail this check.
+can cause publication to fail this check. A missing, malformed, or mismatched artifact produces an incomplete status
+with a link to the publishing attempt. The publisher checks the finding count and verification attempt against the
+verification job.
 
-Check **Human review complete** on the note after recording your decision for that commit. Reruns on the same commit
-reuse the checkbox. If only a short note remains or the full finding was deleted, the next verification of that HIGH
-posts the complete details again. If the commit already has a checkbox, the restored finding links to it and keeps the
-reviewer's decision. On a new commit, a confirmation links to the surviving full finding. Each checkbox applies to the
-commit shown on its note.
+Reruns of the same comparison reuse the finding comment. If the same HIGH recurs on another commit, a short note links
+to the full finding and the new verification attempt. If the full details are missing, the next verification of that
+HIGH posts them again.
 
-The summary links to up to five pending reviews, with a direct link to restored details where needed. Open checkboxes
-for the current PR head appear first, followed by the most recently posted open note for each remaining finding. Any
-remaining slots link to other open notes.
+The summary gives the current run's result first, then lists each distinct recorded HIGH once. Each row links to the
+finding and identifies the commit where it was verified. Findings seen on the current head appear first. When there are
+more than five findings, **View all recorded HIGHs** opens the full index in the PR conversation. Older notes whose
+title cannot be verified use the finding ID as their label.
 
-Clean and incomplete reviews leave pending notes open. A finding reported as MEDIUM can also have a pending HIGH from an
-earlier review. Even after a force-push removes a commit, its review can finish and publish the full finding for the
-first time. The next summary includes the pending note. Changes to the title, path, or line can produce a new finding ID
+Clean and incomplete reviews keep earlier HIGHs visible. An issue reported as MEDIUM in the current run can still have a
+HIGH in its history. On public repositories a late run can post a HIGH note when the reviewed commit is still in the
+current PR head's history and has not entered the base branch. A force-push that removes the commit suppresses new
+finding notes from that run. Existing notes remain visible. For the same target branch and base commit, private
+repositories retain late findings even for removed commits. Changing the target branch or base commit requires a fresh
+review. This includes switching between branches that point at the same commit. A retry of the old event still uses the
+old base. Trigger a review of the current comparison. Changes to the title, path, or line can produce a new finding ID
 for the same issue.
+
+When an earlier review finishes after a newer one, the publisher adds its recorded HIGHs to the main summary and index
+immediately. The current commit keeps its own verdict, warnings, and evidence. Check whether each earlier HIGH still
+applies to the current commit. If the summary for that commit is missing, predates this format, or was edited by someone
+else, the publisher shows the finding history and directs readers to the PR checks for the current result.
 
 Finding notes start with reviews published by this engine version. Earlier reviews are not backfilled. A collaborator
 who can edit or delete the comments can alter the record. Each new HIGH gets its full comment even if the summary
@@ -69,7 +80,8 @@ fail the findings gate.
 
 ## Inspect Artifacts and Diagnostics
 
-Open the Actions run linked in the comment. Artifact names include the run ID:
+Open the Actions run linked in the comment. Artifact names include the run ID. The complete result also includes the
+verification attempt number, so each full rerun keeps a separate result until retention expires.
 
 | Artifact prefix                   | Contents                                                                                          |
 | --------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -100,9 +112,18 @@ only a generic incomplete-session message; raw transcripts and provider request 
 3. Re-run failed jobs while prerequisite artifacts remain available. If they expired or are missing, re-run all jobs or
    push a new commit.
 
-If verification succeeded but posting the HIGH comment failed, choose **Re-run failed jobs** while the verified result
-is available. This retries publication with the original result. A full rerun can produce a clean result before the
-first finding has ever appeared on the PR.
+If verification succeeded but publication failed, choose **Re-run failed jobs** while the verified result is available.
+The publisher reuses the verifier's artifact ID and attempt number. A successful retry replaces a failed download
+message for that verification, even after several retries. A newer review keeps its own verdict.
+
+Before posting individual HIGH comments, the publisher saves redacted excerpts in one PR comment. Each excerpt includes
+the finding ID, title, location, evidence, and impact. Long entries may be shortened to fit. If publication stops, the
+next summary links each outstanding finding to this comment. The publisher removes it once each finding has an
+individual note.
+
+A full rerun produces a new result. Later publication retries use that result. If it omits an earlier HIGH, the saved
+excerpt remains readable after the original artifact expires. If GitHub accepted no comment writes, inspect the original
+verification artifact before it expires.
 
 **Re-run all jobs** and new pushes start fresh model reviews. The latest run determines the findings gate. A missing
 HIGH in a later result means this run did not report that finding ID at HIGH severity. A human reviewer decides whether
@@ -113,13 +134,14 @@ completed findings comment intact.
 
 ## If a Comment Is Missing
 
-Check whether this is a merge-group run, an unsupported fork, a skipped caller, or a failure before publication. The
-publisher also skips summary updates from stale heads after a newer commit reaches the PR. Check the run's
-`Publish result` and `Complete` jobs instead of treating silence as a clean review.
+Check whether this is a merge-group run, an unsupported fork, a skipped caller, or a failure before publication. A late
+run can update finding history. Only a review of the current head, base commit, and target branch can publish its
+verdict. Check the run's `Publish result` and `Complete` jobs instead of treating silence as a clean review.
 
-Publisher jobs serialize updates per repository and PR, and check the current head before writing. A cancelled
-publication cannot produce successful completion. The engine updates only its own bot comments; older reviewers'
-comments are not managed or removed.
+Publisher jobs serialize updates per repository and PR, and check the live PR comparison before updating comments. On
+public PRs, an ancestry check that races with a push retries against the new head. Repeated changes fail the publication
+job and leave it available to retry. A cancelled publication cannot produce successful completion. The engine updates
+only its own bot comments; older reviewers' comments are not managed or removed.
 
 <details>
 <summary>Publication identity and queue behavior</summary>
@@ -130,6 +152,7 @@ to 100 can wait before additional queued jobs are rejected. Each checks the PR h
 
 The publisher reads comments authored by `github-actions[bot]`. It updates and deduplicates summary comments with the
 `<!-- matter-labs-ai-security-review -->` marker. Finding notes use a separate marker and keep the original comment ID
-across publications. Free-form edits and replies are never copied into the summary.
+across publications. New notes carry a bounded, redacted title in their heading metadata. The summary renders that title
+as literal text. Index pages link to the original notes and are reused on subsequent publications.
 
 </details>
