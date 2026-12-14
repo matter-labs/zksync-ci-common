@@ -75,7 +75,7 @@
     "regenerableArtifacts": {
       "type": "array",
       "maxItems": 20,
-      "description": "Generated outputs that CI deterministically regenerates and verifies. Matching files are excluded from model review and reported as skipped. Runtime keeps lockfiles, submodule pointers, .github/ files and trusted context files in review.",
+      "description": "Outputs rebuilt by required CI checks from independently reviewed inputs. Generated contents may be skipped. Symlink targets, file types and executable-bit changes stay in review, as do lockfiles, submodule pointers, .github/ files and trusted context files.",
       "items": {
         "type": "object",
         "additionalProperties": false,

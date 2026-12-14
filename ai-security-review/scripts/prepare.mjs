@@ -194,18 +194,19 @@ function loadTrustedContext(config) {
 const range = `${baseSha}...${headSha}`;
 
 function changedFiles() {
-  const tokens = runGitDiff(["--name-status", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
+  const tokens = runGitDiff(["--raw", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
   const files = [];
   for (let index = 0; index < tokens.length; ) {
-    const status = tokens[index];
-    if (!status) break;
+    const header = tokens[index];
+    if (!header) break;
+    const [oldMode, newMode, , , status] = header.slice(1).split(" ");
     const changeType = CHANGE_TYPES.get(status[0]);
     if (!changeType) throw new Error(`unrecognized git status: ${status}`);
     if (status[0] === "R" || status[0] === "C") {
-      files.push({ path: tokens[index + 2], oldPath: tokens[index + 1], changeType });
+      files.push({ path: tokens[index + 2], oldPath: tokens[index + 1], changeType, oldMode, newMode });
       index += 3;
     } else {
-      files.push({ path: tokens[index + 1], oldPath: null, changeType });
+      files.push({ path: tokens[index + 1], oldPath: null, changeType, oldMode, newMode });
       index += 2;
     }
   }
@@ -248,12 +249,15 @@ function lockfileViolations(file, config) {
   });
 }
 
-function metadataPatch(file, patchText) {
-  const metadata = patchText
+function gitPatchMetadata(patchText) {
+  return patchText
     .split("\n")
     .filter((line) =>
       /^(?:old mode|new mode|deleted file mode|new file mode|similarity index|rename from|rename to)/u.test(line)
     );
+}
+
+function metadataPatch(file, metadata) {
   const details = [
     `Change type: ${file.changeType}`,
     `Current path: ${file.path}`,
@@ -285,7 +289,8 @@ function sanitizeRecordedSource(source) {
 
 let baseSnapshotBytes = 0;
 
-function snapshotBaseFile(file) {
+function snapshotBaseFile(file, metadataOnly) {
+  if (metadataOnly) return { baseFile: null, baseOmitted: "regenerable-artifact" };
   if (file.changeType === "added") return { baseFile: null, baseOmitted: "added-in-pull-request" };
   const basePath = file.oldPath ?? file.path;
   if (baseGitlinks.has(basePath)) return { baseFile: null, baseOmitted: "submodule-pointer" };
@@ -308,8 +313,9 @@ function snapshotBaseFile(file) {
 
 let contentScanBytes = 0;
 
-function routingSignalsAt(sha, filePath, chunks, side, absent) {
+function routingSignalsAt(sha, filePath, chunks, side, absent, metadataOnly) {
   if (absent) return { coverage: "absent", signals: [] };
+  if (metadataOnly) return { coverage: "patch-only:regenerable-artifact", signals: [] };
   const size = treeFileSize(sha, filePath);
   let omission = null;
   if (size === null) omission = "unavailable";
@@ -325,9 +331,16 @@ function routingSignalsAt(sha, filePath, chunks, side, absent) {
   return { coverage: `patch-only:${omission}`, signals: patchProfileSignals(chunks, side) };
 }
 
-function profilesForFile(file, config, chunks) {
-  const base = routingSignalsAt(mergeBaseSha, file.oldPath ?? file.path, chunks, "base", file.changeType === "added");
-  const head = routingSignalsAt(headSha, file.path, chunks, "head", file.changeType === "deleted");
+function profilesForFile(file, config, chunks, metadataOnly) {
+  const base = routingSignalsAt(
+    mergeBaseSha,
+    file.oldPath ?? file.path,
+    chunks,
+    "base",
+    file.changeType === "added",
+    metadataOnly
+  );
+  const head = routingSignalsAt(headSha, file.path, chunks, "head", file.changeType === "deleted", metadataOnly);
   return {
     profiles: orderedProfiles([
       ...profilesForPath(file.path, config),
@@ -350,8 +363,7 @@ function isAlwaysReviewedPath(filePath, alwaysReviewed) {
   return filePath.startsWith(".github/") || isLockfilePath(filePath) || alwaysReviewed.has(filePath);
 }
 
-// A rename or copy is skipped only when its previous path is also regenerable, so reviewed code cannot be moved into
-// a skipped path without review.
+// Git supplies an old path for detected renames. Copies can appear as additions.
 function regenerableArtifactFor(file, config, alwaysReviewed) {
   const entryFor = (filePath) =>
     config.regenerableArtifacts.find((entry) => entry.paths.some((pattern) => matchesGlob(pattern, filePath)));
@@ -359,6 +371,21 @@ function regenerableArtifactFor(file, config, alwaysReviewed) {
   if (paths.some((filePath) => isAlwaysReviewedPath(filePath, alwaysReviewed))) return null;
   if (!paths.every((filePath) => entryFor(filePath))) return null;
   return entryFor(file.path);
+}
+
+function artifactMetadataPatch(file) {
+  const { oldMode, newMode } = file;
+  const wasLink = oldMode === "120000";
+  const isLink = newMode === "120000";
+  const executableChanged = (oldMode === "100755") !== (newMode === "100755");
+  if (!wasLink && !isLink && !executableChanged && file.changeType !== "type-changed") return null;
+
+  const details = [`Old Git mode: ${oldMode}`, `New Git mode: ${newMode}`];
+  // Read the committed link text. Resolving it in the checkout would describe the destination instead.
+  if (wasLink)
+    details.push(`Old symlink target: ${JSON.stringify(readTreeFile(mergeBaseSha, file.oldPath ?? file.path))}`);
+  if (isLink) details.push(`New symlink target: ${JSON.stringify(readTreeFile(headSha, file.path))}`);
+  return metadataPatch(file, details);
 }
 
 function buildUnits(files, config, manifestDirs, alwaysReviewed) {
@@ -377,12 +404,14 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
     }
 
     const regenerable = regenerableArtifactFor(file, config, alwaysReviewed);
-    if (regenerable) {
+    const artifactPatch = regenerable ? artifactMetadataPatch(file) : null;
+    const metadataOnly = artifactPatch !== null;
+    if (regenerable && !metadataOnly) {
       skippedFiles.push({ path: filePath, reason: "regenerable-artifact", verified_by: regenerable.verifiedBy });
       continue;
     }
 
-    if (isBinaryFile(file)) {
+    if (!metadataOnly && isBinaryFile(file)) {
       if (isKnownBinaryPath(filePath)) {
         skippedFiles.push({ path: filePath, reason: "verified-binary-asset" });
         continue;
@@ -392,7 +421,7 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
       );
     }
 
-    const patchText = patchFor(file);
+    const patchText = artifactPatch ?? patchFor(file);
     let fileDependencyChanges = [];
     if (isLockfilePath(filePath)) {
       const { sources, violations, dependencyChanges: changes } = lockfileViolations(file, config);
@@ -420,12 +449,12 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
     }
     eligibleFiles.push(filePath);
     const group = groupForPath(filePath, manifestDirs, config.groupRoots);
-    const { baseFile, baseOmitted } = snapshotBaseFile(file);
+    const { baseFile, baseOmitted } = snapshotBaseFile(file, metadataOnly);
     const firstFileUnit = units.length;
     const chunks = splitPatch(patchText, maximumUnitBytes - 1_000).map((chunk) =>
-      parseChangedLines(chunk).length ? chunk : metadataPatch(file, chunk)
+      parseChangedLines(chunk).length ? chunk : metadataPatch(file, gitPatchMetadata(chunk))
     );
-    const { profiles, routing } = profilesForFile(file, config, chunks);
+    const { profiles, routing } = profilesForFile(file, config, chunks, metadataOnly);
     profileRouting.push(routing);
     for (const [partIndex, chunk] of chunks.entries()) {
       const id = `unit-${String(units.length + 1).padStart(4, "0")}`;

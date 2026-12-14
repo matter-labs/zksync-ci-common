@@ -91,29 +91,35 @@ fallback, so include every file you need.
 
 ### Skip Regenerable Artifacts
 
-List generated outputs that a CI check rebuilds from source and compares with the committed copy, such as hash
-manifests, ABI exports or genesis files. Matching files are excluded from model review and recorded in `skipped_files`
-with reason `regenerable-artifact` and the entry's `verifiedBy` check:
+Only exclude an output if a required CI check rebuilds every security-relevant field from independently reviewed inputs
+and fails on a mismatch. For example, keep a genesis file in review if its generator reads the version or initial
+storage from the committed output.
+
+The Era Contracts example uses the required `pre-merge-verified` check on `draft/v0.36.0`:
 
 ```json
 {
   "version": 1,
   "regenerableArtifacts": [
     {
-      "paths": ["AllContractsHashes.json", "contracts/abi-exports/**/*.json"],
-      "verifiedBy": "pre-merge-checks"
+      "paths": ["AllContractsHashes.json", "l1-contracts/selectors", "l1-contracts/zkstack-out/**/*.json"],
+      "verifiedBy": "pre-merge-verified"
     }
   ]
 }
 ```
 
-Only list outputs that a required check regenerates and fails on when they differ; the engine cannot verify that claim.
-Keep patterns narrow and extension-specific, because a matching new file is skipped too. A rename or copy is skipped
-only when its previous path also matches, so reviewed code cannot move into a skipped path without review.
+Set `verifiedBy` to the required check's name. The engine reports this name. GitHub enforces the check through the
+repository's merge rules. For a directory pattern, the check must reject unexpected files as well as missing or stale
+outputs. A clean rebuild followed by a comparison of the entire directory covers all three cases.
 
-Lockfiles, submodule pointers, files under `.github/` and configured context files always stay in review, even when a
-pattern matches. The changed-file manifest still lists skipped paths, so reviewers see that they changed without
-receiving their contents. The PR comment and job summary report the count separately from binary assets.
+Keep patterns narrow. For a rename detected by Git, both paths must match. Copies and undetected renames can appear as
+new files, which the engine matches by destination alone. For matching artifacts the engine still reviews symlink
+targets, file-type changes, and executable-bit changes as Git metadata.
+
+Lockfiles, submodule pointers, files under `.github/` and configured context files stay in review. The changed-file
+manifest lists all paths. The result records excluded outputs in `skipped_files` with reason `regenerable-artifact` and
+the configured check name. The PR comment and job summary count these outputs separately from binary assets.
 
 ## Select Profiles
 

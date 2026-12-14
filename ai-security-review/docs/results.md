@@ -13,6 +13,9 @@ A completed review identifies the reviewed commit, coverage, verified findings, 
 candidate verification ran. It also states the active finding policy. No findings means that no reportable finding
 survived this run's review and filtering; see the [security limitations](security-model.md#limitations).
 
+When all changed files are excluded, the comment opens with “AI review skipped all changed files.” For regenerable
+artifacts, open the named checks on the PR to see their results. The review engine reports the configured names.
+
 The engine maintains one sticky comment per PR. A newer completed review replaces its content, including when it finds
 nothing. Findings omitted from an oversized comment remain in the result artifact; higher-severity findings appear
 first.

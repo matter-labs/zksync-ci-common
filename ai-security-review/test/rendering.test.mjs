@@ -33,11 +33,28 @@ test("comment counts binary assets and regenerable artifacts separately", () => 
   });
   assert.match(comment, /Verified binary assets excluded from model review: 1\./u);
   assert.match(comment, /Regenerable artifacts excluded from model review: 2\./u);
-  const regenerableOnly = renderComment({
-    findings: [],
-    skipped_files: [{ path: "generated/hashes.json", reason: "regenerable-artifact", verified_by: "pre-merge-checks" }]
+  assert.match(comment, /GitHub Checks: pre-merge-checks\./u);
+  const skipped_files = [
+    { path: "generated/a", reason: "regenerable-artifact", verified_by: "verify @team" },
+    { path: "generated/b", reason: "regenerable-artifact", verified_by: "verify @team" },
+    { path: "generated/c", reason: "regenerable-artifact", verified_by: "build" }
+  ];
+  const coverage = { findings: [], eligible_files: [], reviewed_units: [], skipped_files };
+  const skipped = renderComment(coverage);
+  assert.match(skipped, /## AI security review\n\nAI review skipped all changed files\./u);
+  assert.doesNotMatch(skipped, /No reportable|binary assets|@team/u);
+  assert.match(skipped, /GitHub Checks: build, verify @&#8203;team\./u);
+  assert.match(
+    renderComment({ ...coverage, eligible_files: ["src/app.js"], reviewed_units: ["unit-0001"] }),
+    /No reportable/u
+  );
+  assert.doesNotMatch(renderComment({ ...coverage, skipped_files: [] }), /skipped all changed files/u);
+  const binaries = renderComment({
+    ...coverage,
+    skipped_files: [{ path: "logo.png", reason: "verified-binary-asset" }]
   });
-  assert.doesNotMatch(regenerableOnly, /binary assets/u);
+  assert.match(binaries, /AI review skipped all changed files/u);
+  assert.doesNotMatch(binaries, /GitHub Checks/u);
 });
 
 test("comment rendering neutralizes mentions and markup", () => {

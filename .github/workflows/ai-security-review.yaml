@@ -470,6 +470,9 @@ jobs:
           {
             echo "## AI security review"
             echo
+            if [[ "$BATCH_COUNT" == 0 && ( "$SKIPPED_FILE_COUNT" != 0 || "$REGENERABLE_ARTIFACT_COUNT" != 0 ) ]]; then
+              echo "AI review skipped all changed files."
+            fi
             echo "Review batches: ${BATCH_COUNT}"
             echo "Published findings: ${FINDING_COUNT}"
             echo "New lockfile sources validated: ${LOCKFILE_SOURCE_COUNT}"

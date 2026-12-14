@@ -102,11 +102,12 @@ binary blob without a known binary extension fails preparation. Text remains rev
 denotes a binary asset. Pure renames and mode changes become synthetic metadata units. Base snapshots come from the pull
 request merge base.
 
-Files matching the base configuration's `regenerableArtifacts` are excluded before any patch is built and recorded as
-`regenerable-artifact` skips with their verifying check. A rename or copy qualifies only when both paths match.
-Lockfiles, submodule pointers, `.github/` files and trusted context files are never excluded, so source policy, gitlink
-coverage and the review's own inputs are unaffected. The engine trusts the configuration's claim that CI verifies these
-outputs; see [regenerable artifacts](configuration.md#skip-regenerable-artifacts).
+For paths matching the base configuration's `regenerableArtifacts`, the engine excludes ordinary generated contents. It
+reviews changes to symlink targets, file types and executable bits using Git metadata from the compared commits. For a
+detected rename, both paths must match. Copies and undetected renames can appear as additions. Lockfiles, submodule
+pointers, `.github/` files and trusted context files stay in review. The engine records each exclusion and its
+configured check name. The repository enforces that check. See
+[regenerable artifacts](configuration.md#skip-regenerable-artifacts).
 
 Submodule diffs use `--ignore-submodules=none`, regardless of the PR's `.gitmodules` settings. Preparation independently
 compares mode-160000 entries from the merge-base and head trees, including additions, deletions, renames, and mode

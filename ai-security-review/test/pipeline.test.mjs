@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -992,6 +1002,7 @@ test("configured regenerable artifacts are skipped while protected paths and mov
   write(path.join(repository, ".github/generated.json"), "{}\n");
   write(path.join(repository, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
   write(path.join(repository, "src/source.js"), "export const value = 1;\n");
+  write(path.join(repository, "src/template.txt"), "copy fixture\n");
   const baseSha = commitAll(repository, "fixture: regenerable base");
 
   write(path.join(repository, "generated/hashes.json"), '{"hash":"0x02"}\n');
@@ -1003,6 +1014,7 @@ test("configured regenerable artifacts are skipped while protected paths and mov
     path.join(repository, "package-lock.json"),
     JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "fixture" } } })
   );
+  cpSync(path.join(repository, "src/template.txt"), path.join(repository, "generated/copied.txt"));
   runGit(repository, "mv", "src/source.js", "generated/source.js");
   const headSha = commitAll(repository, "fixture: regenerable changes");
 
@@ -1012,6 +1024,7 @@ test("configured regenerable artifacts are skipped while protected paths and mov
   const skipped = { reason: "regenerable-artifact", verified_by: "pre-merge-checks" };
   assert.deepEqual(plan.skippedFiles, [
     { path: "generated/added.json", ...skipped },
+    { path: "generated/copied.txt", ...skipped },
     { path: "generated/hashes.json", ...skipped },
     { path: "generated/snapshot.bin", ...skipped }
   ]);
@@ -1023,6 +1036,62 @@ test("configured regenerable artifacts are skipped while protected paths and mov
   const manifest = JSON.parse(readFileSync(path.join(planDirectory, "changed-files.json"), "utf8"));
   assert.ok(manifest.changed_files.some((file) => file.path === "generated/hashes.json"));
   assert.deepEqual(manifest.skipped_files, plan.skippedFiles);
+});
+
+test("regenerable artifacts keep Git modes and symlink targets in review", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ai-review-artifact-modes-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repository = path.join(root, "repository");
+  initRepository(repository);
+  write(
+    path.join(repository, ".github/ai-security-review.json"),
+    JSON.stringify({
+      version: 1,
+      regenerableArtifacts: [{ paths: ["generated/**"], verifiedBy: "regeneration" }]
+    })
+  );
+  const artifact = (name) => path.join(repository, "generated", name);
+  const large = "generated data".repeat(15000);
+  write(artifact("to-link"), large);
+  write(artifact("permissions.bin"), Buffer.from([0, 1, 2]));
+  symlinkSync("before", artifact("retarget"));
+  symlinkSync("remove-me", artifact("deleted"));
+  symlinkSync("old-link", artifact("to-file"));
+  const base = commitAll(repository, "fixture: initial artifacts");
+
+  rmSync(artifact("to-link"));
+  symlinkSync("destination", artifact("to-link"));
+  rmSync(artifact("retarget"));
+  symlinkSync("after", artifact("retarget"));
+  rmSync(artifact("deleted"));
+  rmSync(artifact("to-file"));
+  write(artifact("to-file"), large);
+  symlinkSync("new-target", artifact("added"));
+  chmodSync(artifact("permissions.bin"), 0o755);
+  const head = commitAll(repository, "fixture: change artifact metadata");
+
+  const output = path.join(root, "plan");
+  runScript("prepare.mjs", repository, prepareEnvironment(repository, base, head, output));
+  const plan = JSON.parse(readFileSync(path.join(output, "plan.json"), "utf8"));
+  assert.deepEqual(plan.skippedFiles, []);
+  const expected = {
+    added: ["000000", "120000", 'New symlink target: "new-target"'],
+    deleted: ["120000", "000000", 'Old symlink target: "remove-me"'],
+    retarget: ["120000", "120000", 'Old symlink target: "before"', 'New symlink target: "after"'],
+    "to-link": ["100644", "120000", 'New symlink target: "destination"'],
+    "to-file": ["120000", "100644", 'Old symlink target: "old-link"'],
+    "permissions.bin": ["100644", "100755"]
+  };
+  assert.equal(plan.units.length, Object.keys(expected).length);
+  for (const [name, [oldMode, newMode, ...targets]] of Object.entries(expected)) {
+    const unit = plan.units.find((entry) => entry.path === `generated/${name}`);
+    const patch = readFileSync(path.join(output, unit.patchFile), "utf8");
+    for (const detail of [`Old Git mode: ${oldMode}`, `New Git mode: ${newMode}`, ...targets]) {
+      assert.ok(patch.includes(detail), `${name} missing ${detail}`);
+    }
+    assert.equal(unit.baseFile, null);
+    assert.ok(unit.bytes < 1000);
+  }
 });
 
 test("literal pathspec handling isolates filenames that begin with a colon", () => {

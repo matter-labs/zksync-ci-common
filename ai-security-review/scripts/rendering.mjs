@@ -57,9 +57,13 @@ export function renderComment(result) {
   for (const field of ["skipped_files", "lockfile_source_changes"]) {
     assert(result[field] === undefined || Array.isArray(result[field]), "comment metadata must contain arrays");
   }
-  const skippedCount = (reason) => (result.skipped_files ?? []).filter((file) => file?.reason === reason).length;
-  const binaryAssets = skippedCount("verified-binary-asset");
-  const regenerableArtifacts = skippedCount("regenerable-artifact");
+  const skipped = result.skipped_files ?? [];
+  const binaryAssets = skipped.filter((file) => file?.reason === "verified-binary-asset").length;
+  const regenerableArtifacts = skipped.filter((file) => file?.reason === "regenerable-artifact");
+  const checkNames = [...new Set(regenerableArtifacts.map((file) => file.verified_by))]
+    .sort(compareStrings)
+    .map(safeMarkdownText);
+  const allSkipped = skipped.length > 0 && result.eligible_files?.length === 0 && result.reviewed_units?.length === 0;
   const warnings = result.review_warnings ?? [];
   const submodules = result.submodule_changes ?? [];
   assert(Array.isArray(warnings) && Array.isArray(submodules), "invalid review warnings");
@@ -79,8 +83,12 @@ export function renderComment(result) {
     "",
     result.findings.length
       ? `Found ${result.findings.length} high-confidence security ${result.findings.length === 1 ? "finding" : "findings"}.`
-      : "No reportable security findings were identified. This is not a guarantee that the change is secure.",
-    ...(result.head_sha ? [`Reviewed commit: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`] : []),
+      : allSkipped
+        ? "AI review skipped all changed files."
+        : "No reportable security findings were identified. This is not a guarantee that the change is secure.",
+    ...(result.head_sha
+      ? [`${allSkipped ? "Commit" : "Reviewed commit"}: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`]
+      : []),
     ...(Array.isArray(result.eligible_files) && Array.isArray(result.reviewed_units)
       ? [`Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`]
       : []),
@@ -106,9 +114,9 @@ export function renderComment(result) {
     ...(binaryAssets
       ? [`Verified binary assets excluded from model review: ${binaryAssets}. See the result artifact.`]
       : []),
-    ...(regenerableArtifacts
+    ...(regenerableArtifacts.length
       ? [
-          `Regenerable artifacts excluded from model review: ${regenerableArtifacts}. Each names the CI check that verifies it; see skipped_files in the result artifact.`
+          `Regenerable artifacts excluded from model review: ${regenerableArtifacts.length}. See the result artifact for paths. Check the regeneration results in GitHub Checks: ${checkNames.join(", ")}.`
         ]
       : []),
     ...(result.lockfile_source_changes?.length

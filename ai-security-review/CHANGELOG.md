@@ -10,7 +10,9 @@ Regenerable artifacts:
 - Add the `regenerableArtifacts` repository setting. Generated outputs that a named CI check regenerates and verifies
   are excluded from model review and reported as `regenerable-artifact` skips with that check. Lockfiles, submodule
   pointers, `.github/` files and trusted context files always stay in review. The comment and job summary count them
-  separately from binary assets; the verify action adds a `regenerable_artifact_count` output.
+  separately from binary assets; the verify action adds a `regenerable_artifact_count` output. Symlink targets,
+  file-type changes and executable-bit changes stay in review. When all changed files are excluded, the comment says so
+  and names any configured regeneration checks.
 
 Pre-release review fixes:
 
