@@ -1,4 +1,5 @@
 import { booleanEnvironment, requiredEnvironment } from "./script-utils.mjs";
+import { reviewStageFailure } from "./review-stage-failure.mjs";
 
 const eventName = requiredEnvironment("EVENT_NAME");
 const isInternal = requiredEnvironment("IS_INTERNAL");
@@ -7,21 +8,9 @@ if (isInternal !== "true") {
   throw new Error("External fork pull requests must be moved to an internal branch before security review.");
 }
 
-const hasBatches = requiredEnvironment("HAS_BATCHES");
-const prepareCliResult = requiredEnvironment("PREPARE_CLI_RESULT");
-const prepareResult = requiredEnvironment("PREPARE_RESULT");
+const failedStage = reviewStageFailure(process.env);
+if (failedStage) throw new Error(`AI security review did not complete. Check the job: ${failedStage}.`);
 const publishResult = requiredEnvironment("PUBLISH_RESULT");
-const reviewResult = requiredEnvironment("REVIEW_RESULT");
-const verifyResult = requiredEnvironment("VERIFY_RESULT");
-if (prepareCliResult !== "success" || prepareResult !== "success" || verifyResult !== "success") {
-  throw new Error("AI security review did not complete.");
-}
-if (hasBatches === "true" && reviewResult !== "success") {
-  throw new Error("AI security review batches did not complete.");
-}
-if (hasBatches === "false" && reviewResult !== "skipped") {
-  throw new Error("AI security review produced an unexpected review-job result for an empty plan.");
-}
 if (eventName === "pull_request" && publishResult !== "success") {
   throw new Error("AI security review result was not published.");
 }

@@ -7,6 +7,12 @@ changing authentication trust or callers.
 
 Pre-release review fixes:
 
+- Update the Claude Code CLI used by the reviewer and verifier from 2.1.296 to 2.1.346.
+- Publish the full text of each verified HIGH in its own PR comment so reviewers can still read it after a clean rerun.
+  Link to the verification attempt and request confirmation when the same HIGH returns on another commit.
+- Distinguish recorded npm workspace links from Git shorthand and remote URLs before suggesting a source approval.
+- Identify the failed review stage in the PR and completion check when upstream work produces no result.
+
 - Reject duplicate JSON/JSONC lockfile keys; apply npm and Bundler readers to `npm-shrinkwrap.json` and `gems.locked`.
 - Enforce repository approval for recognized npm hosted Git sources and check Composer mirrors. Unsupported mirror
   templates or encodings now fail preparation and must be replaced with concrete supported URLs.

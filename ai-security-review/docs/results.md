@@ -13,9 +13,33 @@ A completed review identifies the reviewed commit, coverage, verified findings, 
 candidate verification ran. It also states the active finding policy. No findings means that no reportable finding
 survived this run's review and filtering; see the [security limitations](security-model.md#limitations).
 
-The engine maintains one sticky comment per PR. A newer completed review replaces its content, including when it finds
-nothing. Findings omitted from an oversized comment remain in the result artifact; higher-severity findings appear
-first.
+The summary shows the latest published review. The first time the engine publishes a verified HIGH, it also posts the
+full finding in a separate PR comment. That comment keeps the original title, location, explanation, evidence, attack
+scenario, impact, and suggested fix. It includes a checkbox and a link to the verification attempt. A clean rerun
+updates the summary. The full finding stays in the original comment, even after the result artifact expires.
+
+Before posting, the publisher renders the stored result again. The text must match the saved comment exactly. A
+compatible result without an attempt number links to the workflow run. A formatting difference between engine versions
+can cause publication to fail this check.
+
+Check **Human review complete** on the note after recording your decision for that commit. Reruns on the same commit
+reuse the checkbox. If only a short note remains or the full finding was deleted, the next verification of that HIGH
+posts the complete details again. If the commit already has a checkbox, the restored finding links to it and keeps the
+reviewer's decision. On a new commit, a confirmation links to the surviving full finding. Each checkbox applies to the
+commit shown on its note.
+
+The summary links to up to five pending reviews, with a direct link to restored details where needed. Open checkboxes
+for the current PR head appear first, followed by the most recently posted open note for each remaining finding. Any
+remaining slots link to other open notes.
+
+Clean and incomplete reviews leave pending notes open. A finding reported as MEDIUM can also have a pending HIGH from an
+earlier review. Even after a force-push removes a commit, its review can finish and publish the full finding for the
+first time. The next summary includes the pending note. Changes to the title, path, or line can produce a new finding ID
+for the same issue.
+
+Finding notes start with reviews published by this engine version. Earlier reviews are not backfilled. A collaborator
+who can edit or delete the comments can alter the record. Each new HIGH gets its full comment even if the summary
+reaches its size limit. The result artifact contains all findings from that attempt.
 
 | Result                                     | What to do                                                                                                                                      |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,9 +78,10 @@ Open the Actions run linked in the comment. Artifact names include the run ID:
 | `ai-security-review-result-`      | `result.json` with full results and `comment.md`.                                                 |
 | `ai-security-review-diagnostics-` | Sanitized reviewer/verifier failure details and numeric session metrics.                          |
 
-Failed preparation or verification may leave no result artifact. The
-[central retention setting](configuration.md#central-settings) applies to CLI, plan, candidate, result, and diagnostic
-artifacts. Artifacts can contain repository source; see [data handling](security-model.md#data-handling).
+When an upstream stage fails, the PR comment names the stage and links to the run. The completion check fails even when
+preparation produced no outputs. Error bodies stay out of the PR comment. Failed preparation or verification may leave
+no result artifact. The [central retention setting](configuration.md#central-settings) applies to every artifact.
+Artifacts can contain repository source. See [data handling](security-model.md#data-handling).
 
 Diagnostics identify the failure stage and, when available, a unit ID, invalid citation, missing-read range, turns, and
 cost. Session failures may also include an error category, HTTP status, schema field, and recognized reason. These are
@@ -75,9 +100,13 @@ only a generic incomplete-session message; raw transcripts and provider request 
 3. Re-run failed jobs while prerequisite artifacts remain available. If they expired or are missing, re-run all jobs or
    push a new commit.
 
-**Re-run all jobs** and new pushes that trigger review start fresh model reviews. Findings can disappear even when the
-issue remains: the latest run controls the gate and replaces the sticky comment. Resolve previous findings explicitly;
-the engine maintains no ledger of unresolved findings.
+If verification succeeded but posting the HIGH comment failed, choose **Re-run failed jobs** while the verified result
+is available. This retries publication with the original result. A full rerun can produce a clean result before the
+first finding has ever appeared on the PR.
+
+**Re-run all jobs** and new pushes start fresh model reviews. The latest run determines the findings gate. A missing
+HIGH in a later result means this run did not report that finding ID at HIGH severity. A human reviewer decides whether
+the underlying issue is fixed. Historical notes are advisory.
 
 Rerunning only a failed `Complete` job reuses the existing finding count. That job's finding-policy failure leaves the
 completed findings comment intact.
@@ -85,8 +114,8 @@ completed findings comment intact.
 ## If a Comment Is Missing
 
 Check whether this is a merge-group run, an unsupported fork, a skipped caller, or a failure before publication. The
-publisher also skips stale heads after a newer commit reaches the PR. Check the run's `Publish result` and `Complete`
-jobs instead of treating silence as a clean review.
+publisher also skips summary updates from stale heads after a newer commit reaches the PR. Check the run's
+`Publish result` and `Complete` jobs instead of treating silence as a clean review.
 
 Publisher jobs serialize updates per repository and PR, and check the current head before writing. A cancelled
 publication cannot produce successful completion. The engine updates only its own bot comments; older reviewers'
@@ -99,8 +128,8 @@ Only publisher jobs share the engine's per-repository, per-PR concurrency group.
 to 100 can wait before additional queued jobs are rejected. Each checks the PR head after entering its running slot. See
 [GitHub's concurrency behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
-The publisher selects only `github-actions[bot]` comments beginning with `<!-- matter-labs-ai-security-review -->`.
-Updates and duplicate cleanup leave human comments, other markers, and older reviewers' status comments alone. Removing
-those comments requires a separate explicit cleanup.
+The publisher reads comments authored by `github-actions[bot]`. It updates and deduplicates summary comments with the
+`<!-- matter-labs-ai-security-review -->` marker. Finding notes use a separate marker and keep the original comment ID
+across publications. Free-form edits and replies are never copied into the summary.
 
 </details>

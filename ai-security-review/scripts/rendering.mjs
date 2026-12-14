@@ -22,13 +22,40 @@ function safeMarkdownText(value) {
     .replace(/&/gu, "&amp;")
     .replace(/</gu, "&lt;")
     .replace(/>/gu, "&gt;")
-    .replace(/@/gu, "@&#8203;")
+    .replace(/@/gu, "@\u200b")
     .replace(/:\/\//gu, ":&#8203;//")
     .replace(/\/\//gu, "/&#8203;/")
     .replace(/\bwww\./giu, "www&#8203;.")
     .replace(/[`[\]()!]/gu, "\\$&")
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+function renderLocation(file, line) {
+  const displayedFile = redactSecretMaterial(file).replace(/[\r\n]/gu, " ");
+  const text = `${displayedFile}:${line}`;
+  const runs = text.match(/`+/gu) ?? [];
+  const fence = "`".repeat(1 + Math.max(0, ...runs.map((run) => run.length)));
+  const pad = /[^ ]/u.test(text) && /^[ `]|[ `]$/u.test(text) ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+export function renderFinding(finding) {
+  return [
+    `### ${finding.severity}: ${safeMarkdownText(finding.title)}`,
+    "",
+    `**Location:** ${renderLocation(finding.file, finding.line)} · \`${safeMarkdownText(finding.fingerprint)}\``,
+    "",
+    `**Why this is vulnerable:** ${safeMarkdownText(finding.description)}`,
+    "",
+    `**Evidence:** ${safeMarkdownText(finding.evidence)}`,
+    "",
+    `**Attack scenario:** ${safeMarkdownText(finding.attack_scenario)}`,
+    "",
+    `**Impact:** ${safeMarkdownText(finding.impact)}`,
+    "",
+    `**Suggested remediation:** ${safeMarkdownText(finding.remediation)}`
+  ].join("\n");
 }
 
 function commentFooter(omittedFindings, failOnFindings) {
@@ -46,7 +73,7 @@ function commentFooter(omittedFindings, failOnFindings) {
   ];
 }
 
-export function renderComment(result) {
+export function renderComment(result, historyNotice = "") {
   assert(Array.isArray(result.findings), "comment findings must be an array");
   assert(
     result.fail_on_findings === undefined || typeof result.fail_on_findings === "boolean",
@@ -74,6 +101,7 @@ export function renderComment(result) {
     COMMENT_MARKER,
     "## AI security review",
     "",
+    ...(historyNotice ? [historyNotice, ""] : []),
     result.findings.length
       ? `Found ${result.findings.length} high-confidence security ${result.findings.length === 1 ? "finding" : "findings"}.`
       : "No reportable security findings were identified. This is not a guarantee that the change is secure.",
@@ -132,22 +160,7 @@ export function renderComment(result) {
   });
   let renderedFindings = 0;
   for (const finding of orderedFindings) {
-    const section = [
-      `### ${finding.severity}: ${safeMarkdownText(finding.title)}`,
-      "",
-      `**Location:** \`${safeMarkdownText(finding.file)}:${finding.line}\` · \`${safeMarkdownText(finding.fingerprint)}\``,
-      "",
-      `**Why this is vulnerable:** ${safeMarkdownText(finding.description)}`,
-      "",
-      `**Evidence:** ${safeMarkdownText(finding.evidence)}`,
-      "",
-      `**Attack scenario:** ${safeMarkdownText(finding.attack_scenario)}`,
-      "",
-      `**Impact:** ${safeMarkdownText(finding.impact)}`,
-      "",
-      `**Suggested remediation:** ${safeMarkdownText(finding.remediation)}`,
-      ""
-    ];
+    const section = [renderFinding(finding), ""];
     const remaining = result.findings.length - renderedFindings - 1;
     const projected = [...lines, ...section, ...commentFooter(remaining, result.fail_on_findings)].join("\n");
     if (Buffer.byteLength(projected, "utf8") > MAX_COMMENT_BYTES) {

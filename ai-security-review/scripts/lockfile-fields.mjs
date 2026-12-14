@@ -9,16 +9,18 @@ function npmPackagePath(location) {
   );
 }
 
-// npm writes a workspace or `npm link` entry as `{ resolved: "<relative path>", link: true }`. The path is a local
-// symlink target, not a source, and read as a source it parses as GitHub `owner/repo` shorthand.
-function isLocalLink(parent) {
-  return parent?.link === true && typeof parent.resolved === "string" && !parent.resolved.includes(":");
+function isLocalLink(parent, packages) {
+  const target = parent?.resolved;
+  if (parent?.link !== true || typeof target !== "string" || !target.trim()) return false;
+  if (target.trimStart().startsWith("/") || /[:\\\u0000-\u001f\u007f]/u.test(target)) return false;
+  return Object.hasOwn(packages, target) || target.startsWith("./") || target.startsWith("../");
 }
 
-function npmSourceField(location, parent) {
+function npmSourceField(location, parent, packages) {
   const field = location.at(-1);
   // Only the `packages` section of an npm 7+ lockfile gives `link` a meaning; npm 6 and earlier ignore it.
-  if (location.length === 3 && location[0] === "packages" && field === "resolved" && isLocalLink(parent)) return null;
+  if (location.length === 3 && location[0] === "packages" && field === "resolved" && isLocalLink(parent, packages))
+    return null;
   if (npmPackagePath(location.slice(0, -1)) && ["resolved", "version", "from"].includes(field)) return "url";
   if (npmPackagePath(location.slice(0, -2)) && (DEPENDENCY_MAPS.has(location.at(-2)) || location.at(-2) === "requires"))
     return "url";
@@ -75,7 +77,7 @@ function pythonSourceField(filename, location, parent) {
 export function lockfileSourceField(filename, location, parent, document) {
   switch (filename) {
     case "package-lock.json":
-      return npmSourceField(location, parent);
+      return npmSourceField(location, parent, document.packages);
     case "pnpm-lock.yaml":
       return pnpmSourceField(location, parent);
     case "yarn.lock":

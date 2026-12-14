@@ -55,11 +55,11 @@ instead of trusting an earlier PR review.
 
 Reviewer and verifier launch Bun from fresh private directories outside the PR checkout, before credentials reach its
 entrypoint. This prevents PR-controlled `bunfig.toml` preloads and `.env` files from affecting the launcher. Claude runs
-in restricted and safe modes with Read, Grep, Glob, and the structured-output tool. Explicit denials cover commands,
-file writes, agents, and network tools. Repository customizations remain disabled. Absolute Read denials protect `.git`
-and the central engine, including symlinked access. Only source, plan, and required verification directories receive
-additional read access. Credential files remain outside those roots. Prompts identify the absolute source checkout
-because the session directory contains no repository files.
+in restricted and safe modes with Read, Grep, Glob, and the structured-output tool. Both sessions disable tool search in
+the engine-owned settings. Explicit denials cover commands, file writes, agents, and network tools. Repository
+customizations remain disabled. Absolute Read denials protect `.git` and the central engine, including symlinked access.
+Only source, plan, and required verification directories receive additional read access. Credential files remain outside
+those roots. Prompts identify the absolute source checkout because the session directory contains no repository files.
 
 The engine checkout currently sits inside the source checkout. Credentialed engine entrypoints and their transitive
 imports use only local modules and Node built-ins. CI follows static imports, re-exports, and literal dynamic imports;
@@ -204,10 +204,9 @@ extraction. The archive preserves executable permissions, and a missing executab
 action receives `path_to_claude_code_executable`, bypassing its remote installer; background and manual updates are
 disabled.
 
-All artifact uploads replace same-run artifacts on reruns. Maintainers must change the CLI version, URL, and integrity
-pin together through the protected review process; see [upgrade validation](../MAINTAINING.md#dependency-updates). The
-base action accepts PR and merge-group events without needing a GitHub token or processing untrusted issue metadata
-itself.
+Reruns can replace the run's artifacts. Maintainers must change the CLI version, URL, and integrity pin together through
+the protected review process; see [upgrade validation](../MAINTAINING.md#dependency-updates). The base action accepts PR
+and merge-group events without needing a GitHub token or processing untrusted issue metadata itself.
 
 ## Prompt-Injection Signals
 
@@ -249,9 +248,10 @@ terms; the engine makes no universal retention promise. GitHub artifacts use the
 > attack details. A finding can also describe a weakness in code that is already deployed, not only in the PR. **Fix
 > vulnerabilities in deployed code privately, not in a public PR.**
 
-Comments, summaries, and artifacts inherit the consumer repository's visibility. Plans contain source patches, canonical
-paths, dependency context, and bounded base snapshots. Sanitized diagnostics omit raw transcripts and arbitrary error
-text, but other artifacts still contain repository data.
+Comments, summaries, and artifacts inherit the consumer repository's visibility. A published HIGH comment keeps the full
+finding, including evidence and the attack scenario, after a clean rerun or artifact expiry. Plans contain source
+patches, canonical paths, dependency context, and bounded base snapshots. Sanitized diagnostics omit raw transcripts and
+arbitrary error text, but other artifacts still contain repository data.
 
 <details>
 <summary>Sanitized session error classification</summary>
@@ -270,8 +270,8 @@ error text; numeric metrics and allowlisted categories remain available. See
 
 - **Incomplete detection:** verification checks reported candidates, not units declared CLEAN. Read coverage proves
   delivery, not comprehension or exhaustive review.
-- **Model variability:** fresh reviews can omit earlier findings. There is no persistent unresolved-finding ledger; use
-  the [rerun guidance](results.md#recover-from-a-failed-review).
+- **Model variability:** fresh reviews can omit earlier findings. The publisher retains verified HIGH findings as
+  editable PR comments for human review. See the [rerun guidance](results.md#recover-from-a-failed-review).
 - **Prompt injection:** the scanner recognizes bounded signals, can flag benign content, and can miss attacks. Notices
   remain advisory even in findings-enforcement mode.
 - **Dependency semantics:** checks cover documented encodings, not full package-manager behavior. Go replacements,

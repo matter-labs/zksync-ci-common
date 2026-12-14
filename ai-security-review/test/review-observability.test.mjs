@@ -93,6 +93,7 @@ test("clean reviews retain deterministic warnings from title and unchanged tool 
         BATCH_ID: "",
         FAIL_ON_FINDINGS: "true",
         OUTPUT_DIRECTORY: path.join(f.root, "result"),
+        GITHUB_RUN_ATTEMPT: "2",
         RUN_URL: "https://github.com/matter-labs/fixture/actions/runs/1"
       }
     ]
@@ -103,6 +104,7 @@ test("clean reviews retain deterministic warnings from title and unchanged tool 
   const result = JSON.parse(readFileSync(path.join(f.root, "result", "result.json"), "utf8"));
   assert.deepEqual(result.findings, []);
   assert.equal(result.verifier_ran, false);
+  assert.equal(result.run_attempt, 2);
   assert.equal(result.fail_on_findings, true);
   assert.equal(result.review_warnings.length, 2);
   assert.equal(result.reviewer_sessions[0].total_cost_usd, 0.12);

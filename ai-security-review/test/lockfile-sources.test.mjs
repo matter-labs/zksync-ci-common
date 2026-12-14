@@ -124,6 +124,70 @@ test("an old-format lockfile cannot exempt a source by marking it a link", () =>
   assert.equal(check(legacy).violations[0]?.reason, "unapproved-source");
 });
 
+test("a new npm workspace link keeps both npm path spellings local", () => {
+  const packages = { "apps/gateway": { version: "1.0.0" } };
+  const baseContents = JSON.stringify({ lockfileVersion: 3, packages });
+  for (const resolved of ["apps/gateway", "./apps/gateway"]) {
+    const head = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        ...packages,
+        "node_modules/gateway": { resolved, link: true }
+      }
+    });
+    assert.deepEqual(check(head, { baseContents }).sources, []);
+    assert.deepEqual(check(head, { baseContents }).violations, []);
+  }
+});
+
+test("workspace links preserve literal fragments and trailing spaces in package keys", () => {
+  for (const local of ["apps/calculator#example", "apps/calculator "]) {
+    const packages = { [local]: { name: "calculator", version: "1.0.0" } };
+    const baseContents = JSON.stringify({ lockfileVersion: 3, packages });
+    for (const resolved of [local, `./${local}`]) {
+      const linked = { ...packages, "node_modules/calculator": { resolved, link: true } };
+      const result = check(JSON.stringify({ lockfileVersion: 3, packages: linked }), { baseContents });
+      assert.deepEqual(result.sources, []);
+      assert.deepEqual(result.violations, []);
+    }
+    const unmatched = { "apps/calculator": {}, "node_modules/calculator": { resolved: local, link: true } };
+    assert.equal(check(JSON.stringify({ packages: unmatched })).violations[0]?.reason, "unapproved-source");
+  }
+});
+
+test("npm link metadata does not exempt remote targets or dependency declarations", () => {
+  for (const [resolved, reason] of [
+    ["//unknown.example.invalid/pkg.tgz", "unapproved-host"],
+    ["https://unknown.example.invalid/pkg.tgz", "unapproved-host"],
+    ["unknown/repo#main", "unapproved-source"],
+    ["github:unknown/repo", "unapproved-source"],
+    ["unknown/repo", "unapproved-source"]
+  ]) {
+    assert.equal(check(npmLock(resolved, "pkg", { link: true })).violations[0]?.reason, reason);
+  }
+  const head = JSON.stringify({
+    packages: {
+      "": { dependencies: { pkg: "unknown/repo" } },
+      "node_modules/pkg": { link: true, resolved: "apps/pkg" },
+      "apps/pkg": {}
+    }
+  });
+  assert.equal(check(head).violations[0]?.reason, "unapproved-source");
+  for (const [metadata, field, origin] of [
+    [{ link: "true" }, "resolved", "https://github.com/apps/pkg"],
+    [{ link: true, from: "github:unknown/repo" }, "from", "https://github.com/unknown/repo"]
+  ]) {
+    const packages = { "apps/pkg": {}, "node_modules/pkg": { resolved: "apps/pkg", ...metadata } };
+    const { sources, violations } = check(JSON.stringify({ lockfileVersion: 3, packages }));
+    assert.deepEqual(
+      sources.map((source) => [source.location, source.origin]),
+      [[JSON.stringify(["packages", "node_modules/pkg", field]), origin]]
+    );
+    assert.deepEqual(violations, [{ host: "github.com", reason: "unapproved-source" }]);
+  }
+  assert.throws(() => check(npmLock(42, "pkg", { link: true })), /invalid npm resolved source/u);
+});
+
 test("YAML, TOML, JSONC and Yarn decode escaped sources before policy checks", () => {
   const escaped = String.raw`https:\u002f\u002funknown.example.invalid/pkg.tgz`;
   for (const [filePath, contents] of [

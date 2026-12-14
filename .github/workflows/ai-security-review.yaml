@@ -35,9 +35,9 @@ env:
   AI_SECURITY_REVIEW_MAXIMUM_BATCH_BYTES: "160000"
 
   # CLI
-  CLAUDE_CLI_VERSION: "2.1.296"
-  CLAUDE_CLI_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz
-  CLAUDE_CLI_INTEGRITY: sha512-+m01urgelnI+VJxPaKPEK0wixgq42uZ8PeCaUk5tX/8YoDBvSmC/REVQG2jQfJAr8dxunpjJ600FvLrcj1WWTw==
+  CLAUDE_CLI_VERSION: "2.1.346"
+  CLAUDE_CLI_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.346.tgz
+  CLAUDE_CLI_INTEGRITY: sha512-Q6rFxBhRL4snF1iEsAVkDXGYQbSEDjgkbDmmtCBhFHYt1N3v0k7AB0R6MZFbqkUBvRclX5RD9lDNfYMqrPrM8w==
 
   # Artifacts
   AI_SECURITY_REVIEW_ARTIFACT_RETENTION_DAYS: "7"
@@ -485,7 +485,7 @@ jobs:
 
   publish:
     name: Publish result
-    needs: [prepare, review, verify]
+    needs: [prepare_cli, prepare, review, verify]
     concurrency:
       group: matter-labs-ai-security-review-publish-${{ github.repository }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -545,6 +545,7 @@ jobs:
           fi
 
       - name: Download complete review result
+        if: needs.verify.result == 'success'
         id: download
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -554,6 +555,11 @@ jobs:
 
       - name: Update security review comment
         env:
+          PREPARE_CLI_RESULT: ${{ needs.prepare_cli.result }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          HAS_BATCHES: ${{ needs.prepare.outputs.has_batches }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
