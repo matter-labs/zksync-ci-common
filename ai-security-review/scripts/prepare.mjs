@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { compareStrings } from "./ordering.mjs";
+import { matchesGlob } from "./globs.mjs";
 import { assertGitlinkCoverage, changedGitlinks, gitlinks } from "./submodules.mjs";
 import { loadProfileText, orderedProfiles, profilesForPath } from "./profiles.mjs";
 import { sanitizeUntrustedText } from "./redaction.mjs";
@@ -160,7 +161,8 @@ function loadConfiguration() {
       pathProfiles: [],
       allowedLockfileHosts: [],
       allowedLockfileSources: [],
-      groupRoots: []
+      groupRoots: [],
+      regenerableArtifacts: []
     };
   }
   let parsed;
@@ -192,20 +194,19 @@ function loadTrustedContext(config) {
 const range = `${baseSha}...${headSha}`;
 
 function changedFiles() {
-  const tokens = runGitDiff(["--name-status", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
+  const tokens = runGitDiff(["--raw", "--no-abbrev", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
   const files = [];
   for (let index = 0; index < tokens.length; ) {
-    const status = tokens[index];
-    if (!status) break;
+    const header = tokens[index];
+    if (!header) break;
+    const [oldMode, newMode, oldBlob, newBlob, status] = header.slice(1).split(" ");
     const changeType = CHANGE_TYPES.get(status[0]);
     if (!changeType) throw new Error(`unrecognized git status: ${status}`);
-    if (status[0] === "R" || status[0] === "C") {
-      files.push({ path: tokens[index + 2], oldPath: tokens[index + 1], changeType });
-      index += 3;
-    } else {
-      files.push({ path: tokens[index + 1], oldPath: null, changeType });
-      index += 2;
-    }
+    const hasOldPath = status[0] === "R" || status[0] === "C";
+    const oldPath = hasOldPath ? tokens[index + 1] : null;
+    const filePath = tokens[index + (hasOldPath ? 2 : 1)];
+    files.push({ path: filePath, oldPath, changeType, oldMode, newMode, blobChanged: oldBlob !== newBlob });
+    index += hasOldPath ? 3 : 2;
   }
   return files.sort((left, right) => compareStrings(left.path, right.path));
 }
@@ -246,12 +247,15 @@ function lockfileViolations(file, config) {
   });
 }
 
-function metadataPatch(file, patchText) {
-  const metadata = patchText
+function gitPatchMetadata(patchText) {
+  return patchText
     .split("\n")
     .filter((line) =>
       /^(?:old mode|new mode|deleted file mode|new file mode|similarity index|rename from|rename to)/u.test(line)
     );
+}
+
+function metadataPatch(file, metadata) {
   const details = [
     `Change type: ${file.changeType}`,
     `Current path: ${file.path}`,
@@ -283,7 +287,8 @@ function sanitizeRecordedSource(source) {
 
 let baseSnapshotBytes = 0;
 
-function snapshotBaseFile(file) {
+function snapshotBaseFile(file, metadataOnly) {
+  if (metadataOnly) return { baseFile: null, baseOmitted: "regenerable-artifact" };
   if (file.changeType === "added") return { baseFile: null, baseOmitted: "added-in-pull-request" };
   const basePath = file.oldPath ?? file.path;
   if (baseGitlinks.has(basePath)) return { baseFile: null, baseOmitted: "submodule-pointer" };
@@ -306,8 +311,9 @@ function snapshotBaseFile(file) {
 
 let contentScanBytes = 0;
 
-function routingSignalsAt(sha, filePath, chunks, side, absent) {
+function routingSignalsAt(sha, filePath, chunks, side, absent, metadataOnly) {
   if (absent) return { coverage: "absent", signals: [] };
+  if (metadataOnly) return { coverage: "patch-only:regenerable-artifact", signals: [] };
   const size = treeFileSize(sha, filePath);
   let omission = null;
   if (size === null) omission = "unavailable";
@@ -323,9 +329,16 @@ function routingSignalsAt(sha, filePath, chunks, side, absent) {
   return { coverage: `patch-only:${omission}`, signals: patchProfileSignals(chunks, side) };
 }
 
-function profilesForFile(file, config, chunks) {
-  const base = routingSignalsAt(mergeBaseSha, file.oldPath ?? file.path, chunks, "base", file.changeType === "added");
-  const head = routingSignalsAt(headSha, file.path, chunks, "head", file.changeType === "deleted");
+function profilesForFile(file, config, chunks, metadataOnly) {
+  const base = routingSignalsAt(
+    mergeBaseSha,
+    file.oldPath ?? file.path,
+    chunks,
+    "base",
+    file.changeType === "added",
+    metadataOnly
+  );
+  const head = routingSignalsAt(headSha, file.path, chunks, "head", file.changeType === "deleted", metadataOnly);
   return {
     profiles: orderedProfiles([
       ...profilesForPath(file.path, config),
@@ -342,10 +355,47 @@ function profilesForFile(file, config, chunks) {
   };
 }
 
-function buildUnits(files, config, manifestDirs) {
+// Lockfiles keep their source policy, .github/ holds workflows and the review's own trusted inputs, and submodule
+// pointers and context files are always reviewed, whatever the configured regenerable-artifact patterns match.
+function isAlwaysReviewedPath(filePath, alwaysReviewed) {
+  return filePath.startsWith(".github/") || isLockfilePath(filePath) || alwaysReviewed.has(filePath);
+}
+
+// Git supplies an old path for detected renames. Copies can appear as additions.
+function regenerableArtifactFor(file, config, alwaysReviewed) {
+  const entryFor = (filePath) => {
+    if (isAlwaysReviewedPath(filePath, alwaysReviewed)) return null;
+    return config.regenerableArtifacts.find((entry) => entry.paths.some((pattern) => matchesGlob(pattern, filePath)));
+  };
+  const current = entryFor(file.path);
+  if (!current) return null;
+  const artifact = { path: file.path, verified_by: current.verifiedBy };
+  if (!file.oldPath || file.oldPath === file.path) return artifact;
+  const previous = entryFor(file.oldPath);
+  if (!previous) return null;
+  return { ...artifact, previous_path: file.oldPath, previous_verified_by: previous.verifiedBy };
+}
+
+function artifactMetadataPatch(file) {
+  const { oldMode, newMode } = file;
+  const wasLink = oldMode === "120000";
+  const isLink = newMode === "120000";
+  const executableChanged = (oldMode === "100755") !== (newMode === "100755");
+  if (!wasLink && !isLink && !executableChanged && file.changeType !== "type-changed") return null;
+
+  const details = [`Old Git mode: ${oldMode}`, `New Git mode: ${newMode}`];
+  // Read the committed link text. Resolving it in the checkout would describe the destination instead.
+  if (wasLink)
+    details.push(`Old symlink target: ${JSON.stringify(readTreeFile(mergeBaseSha, file.oldPath ?? file.path))}`);
+  if (isLink) details.push(`New symlink target: ${JSON.stringify(readTreeFile(headSha, file.path))}`);
+  return metadataPatch(file, details);
+}
+
+function buildUnits(files, config, manifestDirs, alwaysReviewed) {
   const units = [];
   const eligibleFiles = [];
   const skippedFiles = [];
+  const metadataOnlyFiles = [];
   const recordedLockfileSources = [];
   const dependencyChanges = [];
   const profileRouting = [];
@@ -357,7 +407,20 @@ function buildUnits(files, config, manifestDirs) {
       throw new Error(`unsafe repository file path: ${filePath}`);
     }
 
-    if (isBinaryFile(file)) {
+    const regenerable = regenerableArtifactFor(file, config, alwaysReviewed);
+    const artifactPatch = regenerable ? artifactMetadataPatch(file) : null;
+    const metadataOnly = artifactPatch !== null;
+    if (regenerable && !metadataOnly) {
+      skippedFiles.push({ ...regenerable, reason: "regenerable-artifact" });
+      continue;
+    }
+    if (metadataOnly) {
+      const hasRegularFile = file.oldMode.startsWith("100") || file.newMode.startsWith("100");
+      const contentExcluded = hasRegularFile && (file.blobChanged || file.changeType !== "modified");
+      metadataOnlyFiles.push({ ...regenerable, content_excluded: contentExcluded });
+    }
+
+    if (!metadataOnly && isBinaryFile(file)) {
       if (isKnownBinaryPath(filePath)) {
         skippedFiles.push({ path: filePath, reason: "verified-binary-asset" });
         continue;
@@ -367,7 +430,7 @@ function buildUnits(files, config, manifestDirs) {
       );
     }
 
-    const patchText = patchFor(file);
+    const patchText = artifactPatch ?? patchFor(file);
     let fileDependencyChanges = [];
     if (isLockfilePath(filePath)) {
       const { sources, violations, dependencyChanges: changes } = lockfileViolations(file, config);
@@ -395,12 +458,12 @@ function buildUnits(files, config, manifestDirs) {
     }
     eligibleFiles.push(filePath);
     const group = groupForPath(filePath, manifestDirs, config.groupRoots);
-    const { baseFile, baseOmitted } = snapshotBaseFile(file);
+    const { baseFile, baseOmitted } = snapshotBaseFile(file, metadataOnly);
     const firstFileUnit = units.length;
     const chunks = splitPatch(patchText, maximumUnitBytes - 1_000).map((chunk) =>
-      parseChangedLines(chunk).length ? chunk : metadataPatch(file, chunk)
+      parseChangedLines(chunk).length ? chunk : metadataPatch(file, gitPatchMetadata(chunk))
     );
-    const { profiles, routing } = profilesForFile(file, config, chunks);
+    const { profiles, routing } = profilesForFile(file, config, chunks, metadataOnly);
     profileRouting.push(routing);
     for (const [partIndex, chunk] of chunks.entries()) {
       const id = `unit-${String(units.length + 1).padStart(4, "0")}`;
@@ -474,6 +537,7 @@ function buildUnits(files, config, manifestDirs) {
     units,
     eligibleFiles,
     skippedFiles,
+    metadataOnlyFiles,
     profileRouting,
     lockfileSourceChanges: recordedLockfileSources,
     dependencyChanges: dependencyChanges.map((change) => ({ ...change, reviewUnitId: unitByChange.get(change.id) }))
@@ -580,7 +644,12 @@ const trustedContext = loadTrustedContext(configuration);
 const files = changedFiles();
 const submoduleChanges = changedGitlinks(baseTree, headTree);
 const manifestDirs = manifestDirectories([...trackedPaths(mergeBaseSha), ...trackedPaths(headSha)]);
-const prepared = buildUnits(files, configuration, manifestDirs);
+const alwaysReviewed = new Set([
+  ...baseGitlinks.keys(),
+  ...gitlinks(headTree).keys(),
+  ...trustedContext.map((entry) => entry.path)
+]);
+const prepared = buildUnits(files, configuration, manifestDirs, alwaysReviewed);
 assertGitlinkCoverage(submoduleChanges, prepared.units);
 const batches = writeBatchPrompts(buildBatches(prepared.units), trustedContext, prepared.profileRouting);
 const batchByUnit = new Map(batches.flatMap((batch) => batch.units.map((unit) => [unit.id, batch.id])));
@@ -593,6 +662,7 @@ writeFileSync(
       changed_files: files.map((file) => ({ path: file.path, change: file.changeType, old_path: file.oldPath })),
       eligible_files: prepared.eligibleFiles,
       skipped_files: prepared.skippedFiles,
+      metadata_only_files: prepared.metadataOnlyFiles,
       lockfile_source_changes: prepared.lockfileSourceChanges,
       dependency_changes: prepared.dependencyChanges,
       profile_routing: prepared.profileRouting,
@@ -635,6 +705,7 @@ const plan = {
   pullRequestTitle,
   eligibleFiles: prepared.eligibleFiles,
   skippedFiles: prepared.skippedFiles,
+  metadataOnlyFiles: prepared.metadataOnlyFiles,
   lockfileSourceChanges: prepared.lockfileSourceChanges,
   dependencyChanges: prepared.dependencyChanges,
   profileRouting: prepared.profileRouting,

@@ -22,6 +22,81 @@ test("unclassified dependency changes produce a neutral notice even without AI f
   assert.match(combined, /additional verified finding/u);
 });
 
+test("comment counts binary assets and regenerable artifacts separately", () => {
+  const comment = renderComment({
+    findings: [],
+    skipped_files: [
+      { path: "assets/logo.png", reason: "verified-binary-asset" },
+      { path: "generated/hashes.json", reason: "regenerable-artifact", verified_by: "pre-merge-checks" },
+      { path: "generated/selectors.txt", reason: "regenerable-artifact", verified_by: "pre-merge-checks" }
+    ]
+  });
+  assert.match(comment, /Verified binary assets excluded from model review: 1\./u);
+  assert.match(comment, /Generated content excluded for 2 files\./u);
+  assert.match(comment, /GitHub Checks: pre-merge-checks\./u);
+  const skipped_files = [
+    { path: "generated/a", reason: "regenerable-artifact", verified_by: "verify @team" },
+    { path: "generated/b", reason: "regenerable-artifact", verified_by: "verify @team" },
+    { path: "generated/c", reason: "regenerable-artifact", verified_by: "build" }
+  ];
+  const coverage = { findings: [], eligible_files: [], reviewed_units: [], skipped_files };
+  const skipped = renderComment(coverage);
+  assert.match(skipped, /## AI security review\n\nAI review skipped all changed files\./u);
+  assert.doesNotMatch(skipped, /No reportable|binary assets|@team/u);
+  assert.match(skipped, /GitHub Checks: build, verify @&#8203;team\./u);
+  assert.match(
+    renderComment({ ...coverage, eligible_files: ["src/app.js"], reviewed_units: ["unit-0001"] }),
+    /No reportable/u
+  );
+  assert.doesNotMatch(renderComment({ ...coverage, skipped_files: [] }), /skipped all changed files/u);
+  const binaries = renderComment({
+    ...coverage,
+    skipped_files: [{ path: "logo.png", reason: "verified-binary-asset" }]
+  });
+  assert.match(binaries, /AI review skipped all changed files/u);
+  assert.doesNotMatch(binaries, /GitHub Checks/u);
+});
+
+test("regeneration checks and paths preserve literal backslashes and Markdown punctuation", () => {
+  const check = String.raw`build\*linux* \\_arm_ | ~archive~`;
+  const path = "generated/**output**_[1].json";
+  const comment = renderComment({
+    findings: [],
+    metadata_only_files: [{ path, verified_by: check, content_excluded: true }]
+  });
+  const walker = new Parser().parse(comment).walker();
+  let text = "";
+  for (let event; (event = walker.next()); ) {
+    if (event.node.type === "text") text += event.node.literal;
+  }
+  assert.ok(text.includes(`GitHub Checks: ${check}.`));
+  assert.ok(text.includes(`${path} (${check})`));
+});
+
+test("regenerable coverage bounds and sanitizes path details while retaining every check", () => {
+  const secret = "ghp_" + "a".repeat(24);
+  const comment = renderComment({
+    findings: [],
+    eligible_files: ["generated/current.json", "src/main.js"],
+    reviewed_units: ["unit-0001", "unit-0002"],
+    metadata_only_files: [{ path: "generated/current.json", verified_by: "build", content_excluded: true }],
+    skipped_files: Array.from({ length: 200 }, (_, index) => ({
+      reason: "regenerable-artifact",
+      previous_path: `old/@team/${secret}.json`,
+      previous_verified_by: "build",
+      path: `new/${"x".repeat(400)}/${index}.json`,
+      verified_by: index === 199 ? "last" : "build"
+    }))
+  });
+  assert.ok(Buffer.byteLength(comment) <= 60_000);
+  assert.match(comment, /Generated content excluded for 201 files/u);
+  assert.match(comment, /GitHub Checks: build, last\./u);
+  assert.match(comment, /Git metadata only.*generated\/current.json/u);
+  assert.match(comment, /REDACTED GITHUB TOKEN/u);
+  assert.doesNotMatch(comment, /@team|ghp_|199\.json/u);
+  assert.match(comment, /result artifact for all excluded paths/u);
+});
+
 test("comment rendering neutralizes mentions and markup", () => {
   const [candidate] = validateCandidateOutput(
     candidateOutput({ title: "Notify @security <script>", description: "unsafe\nheading" }),

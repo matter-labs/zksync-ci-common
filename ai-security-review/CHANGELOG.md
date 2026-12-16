@@ -5,6 +5,15 @@ changing authentication trust or callers.
 
 ## Unreleased
 
+Regenerable artifacts:
+
+- Add the `regenerableArtifacts` repository setting for outputs that a required CI check rebuilds and verifies.
+  Lockfiles, submodule pointers, `.github/` files and trusted context files always stay in review.
+- Report excluded contents separately from reviewed changes to symlink targets, file types and executable bits. The PR
+  comment and job summary name the configured checks for both paths of a detected rename. The verify action counts each
+  excluded output once in `regenerable_artifact_count`, separately from binary assets. When the model skips every file,
+  the comment says so.
+
 Pre-release review fixes:
 
 - Reject duplicate JSON/JSONC lockfile keys; apply npm and Bundler readers to `npm-shrinkwrap.json` and `gems.locked`.

@@ -44,19 +44,21 @@ Artifact retention is configured centrally; the table above gives the current pe
 Create `.github/ai-security-review.json` using the [schema](../schemas/repository-config.schema.json) and
 [examples](../examples/README.md#repository-configurations).
 
-| Field                    | Purpose                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `version`                | Required; `1`.                                                               |
-| `profiles`               | Additional built-in profiles for every path.                                 |
-| `pathProfiles`           | Additional built-in profiles selected by path globs.                         |
-| `context`                | Trusted repository files included in every reviewer batch.                   |
-| `groupRoots`             | Directories for grouping related changes into batches.                       |
-| `allowedLockfileHosts`   | Additional approved registry hosts.                                          |
-| `allowedLockfileSources` | Exact approved HTTPS repository origins, without a trailing slash or `.git`. |
+| Field                    | Purpose                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------- |
+| `version`                | Required; `1`.                                                                  |
+| `profiles`               | Additional built-in profiles for every path.                                    |
+| `pathProfiles`           | Additional built-in profiles selected by path globs.                            |
+| `context`                | Trusted repository files included in every reviewer batch.                      |
+| `groupRoots`             | Directories for grouping related changes into batches.                          |
+| `allowedLockfileHosts`   | Additional approved registry hosts.                                             |
+| `allowedLockfileSources` | Exact approved HTTPS repository origins, without a trailing slash or `.git`.    |
+| `regenerableArtifacts`   | Generated outputs that a required CI check rebuilds and independently verifies. |
 
-Configuration and context come from the PR base commit, not its head. These settings cannot remove mandatory profiles or
-completeness checks. An empty `context` list uses `.github/security-review-focus.md` when present; a non-empty list
-selects only its named files.
+Configuration and context come from the PR base commit, not its head. These settings cannot remove mandatory profiles.
+Completeness checks cover every changed file except configured [regenerable artifacts](#skip-regenerable-artifacts). An
+empty `context` list uses `.github/security-review-focus.md` when present; a non-empty list selects only its named
+files.
 
 ### Use Multiple Focus Files
 
@@ -87,6 +89,47 @@ You can list up to ten context files, limited to 128 KiB per file and 256 KiB co
 are repeated in every reviewer batch. Missing configured files fail preparation; a non-empty list replaces the automatic
 fallback, so include every file you need.
 
+### Skip Regenerable Artifacts
+
+Only exclude an output if a required CI check rebuilds every security-relevant field from independently reviewed inputs
+and fails on a mismatch. For example, keep a genesis file in review if its generator reads the version or initial
+storage from the committed output.
+
+The Era Contracts example uses the required `pre-merge-verified` check on `draft/v0.36.0`:
+
+```json
+{
+  "version": 1,
+  "regenerableArtifacts": [
+    {
+      "paths": ["AllContractsHashes.json", "l1-contracts/selectors", "l1-contracts/zkstack-out/**/*.json"],
+      "verifiedBy": "pre-merge-verified"
+    }
+  ]
+}
+```
+
+Set `verifiedBy` to the required check's name. The engine reports this name. GitHub enforces the check through the
+repository's merge rules. For a directory pattern, the check must reject unexpected files as well as missing or stale
+outputs. A clean rebuild followed by a comparison of the entire directory covers all three cases.
+
+Keep patterns narrow. For a rename detected by Git, both paths must match. The engine counts the rename once and records
+the check for each path. Copies and undetected renames can appear as new files, which the engine matches by destination
+alone.
+
+Lockfiles, submodule pointers, files under `.github/` and configured context files stay in review. The engine also
+reviews symlink targets, file types and executable bits on generated paths. The manifest and result distinguish two
+cases.
+
+- `skipped_files` records fully excluded outputs with reason `regenerable-artifact`.
+- `metadata_only_files` identifies generated files in `eligible_files` for which the model received only Git metadata.
+  When a PR changes both contents and permissions, `content_excluded` is true. A permission change alone leaves it
+  false.
+
+Each generated output pairs `path` with `verified_by`. For detected renames, `previous_path` and `previous_verified_by`
+describe the original output. The verify action counts fully excluded generated files and metadata-only entries with
+`content_excluded` in `regenerable_artifact_count`. Binary assets have a separate count.
+
 ## Select Profiles
 
 In `pathProfiles.paths`, `*` matches within one path segment, `?` matches one non-slash character, and `**` can cross
@@ -107,9 +150,9 @@ services, policy engines, privacy and data exposure, privileged automation, smar
 zero-knowledge circuits.
 
 The repository configuration is always read from the pull request base commit. It can add trusted context and profiles,
-but it cannot disable the universal profile, change credentials or model selection, suppress completeness validation, or
-load arbitrary central files. See the [repository examples](../examples/README.md#repository-configurations) for
-configuration patterns.
+but it cannot disable the universal profile, change credentials or model selection, suppress completeness validation for
+files it does not declare as regenerable artifacts, or load arbitrary central files. See the
+[repository examples](../examples/README.md#repository-configurations) for configuration patterns.
 
 ### Content-Aware Routing
 

@@ -286,6 +286,7 @@ export function buildFinalResult(plan, merged, verdicts) {
     reviewed_units: plan.units.map((unit) => unit.id),
     eligible_files: plan.eligibleFiles,
     skipped_files: plan.skippedFiles,
+    metadata_only_files: plan.metadataOnlyFiles ?? [],
     lockfile_source_changes: plan.lockfileSourceChanges ?? [],
     dependency_changes: plan.dependencyChanges ?? [],
     dependency_review: dependencyReviewSummary(plan.dependencyChanges),
