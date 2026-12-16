@@ -8,6 +8,7 @@ import { isSafeRepositoryPath } from "./repository-paths.mjs";
 const BASE_OMISSIONS = new Set([
   "added-in-pull-request",
   "submodule-pointer",
+  "regenerable-artifact",
   "unsafe-path",
   "missing-at-merge-base",
   "exceeds-file-limit",

@@ -1234,6 +1234,55 @@ function publishScenario(t, result, options = {}) {
   return fixture;
 }
 
+test("skipped and metadata-only reviews lead with coverage and retain earlier HIGH evidence", (t) => {
+  const first = publishScenario(t, highResult());
+  assert.equal(first.processResult.status, 0, first.processResult.stderr);
+  const note = first.comments.find((c) => c.body.startsWith(HIGH_MARKER));
+  const next = { ...highResult("b".repeat(40)), findings: [] };
+  const file = { path: "generated/output.json", verified_by: "build" };
+  for (const { coverage, headline, stages } of [
+    {
+      coverage: {
+        eligible_files: [],
+        reviewed_units: [],
+        skipped_files: [{ ...file, reason: "regenerable-artifact" }]
+      },
+      headline: "AI review skipped all changed files.",
+      stages: { HAS_BATCHES: "false", REVIEW_RESULT: "skipped" }
+    },
+    {
+      coverage: {
+        eligible_files: [file.path],
+        reviewed_units: ["unit-0001"],
+        metadata_only_files: [{ ...file, content_excluded: true }]
+      },
+      headline: "The review covered only Git metadata for 1 generated file."
+    }
+  ]) {
+    const published = publishScenario(
+      t,
+      { ...next, ...coverage },
+      {
+        comments: first.comments,
+        reviewedHeadSha: next.head_sha,
+        currentHeadSha: next.head_sha,
+        stages
+      }
+    );
+    assert.equal(published.processResult.status, 0, published.processResult.stderr);
+    const summary = published.comments.find((c) => c.body.startsWith(COMMENT_MARKER)).body;
+    assert.ok(summary.includes(`## AI security review\n\n${headline}`));
+    assert.doesNotMatch(summary, /This run reported 0|No reportable/u);
+    assert.match(summary, /GitHub Checks: build\./u);
+    assert.match(summary, /Recorded HIGH findings \(1\)/u);
+    assert.ok(summary.includes(`[Full finding](#issuecomment-${note.id})`));
+    assert.deepEqual(
+      published.comments.find((c) => c.id === note.id),
+      note
+    );
+  }
+});
+
 test("retargets invalidate the previous comparison even at an identical base SHA", (t) => {
   const high = highResult();
   const clean = { ...high, findings: [] };

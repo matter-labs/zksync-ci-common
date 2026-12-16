@@ -22,9 +22,9 @@ export function renderPlanPrompt(template, planDirectory, sourceDirectory) {
   ].join("\n\n");
 }
 
-function safeMarkdownText(value) {
+function safeMarkdownText(value, { artifactLabel = false } = {}) {
+  const punctuation = artifactLabel ? /[\\`[\]()!*_~|]/gu : /[\\`[\]()!]/gu;
   return redactSecretMaterial(value)
-    .replace(/\\/gu, "\\\\")
     .replace(/&/gu, "&amp;")
     .replace(/</gu, "&lt;")
     .replace(/>/gu, "&gt;")
@@ -32,7 +32,7 @@ function safeMarkdownText(value) {
     .replace(/:\/\//gu, ":&#8203;//")
     .replace(/\/\//gu, "/&#8203;/")
     .replace(/\bwww\./giu, "www&#8203;.")
-    .replace(/[`[\]()!]/gu, "\\$&")
+    .replace(punctuation, "\\$&")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -90,6 +90,59 @@ export function displayRef(ref) {
   );
 }
 
+function artifactText(value) {
+  return safeMarkdownText(value.replace(/\p{Cf}/gu, " "), { artifactLabel: true });
+}
+
+function artifactDetail(file) {
+  const label = (filePath, check) => `${artifactText(filePath)} (${artifactText(check)})`;
+  const current = label(file.path, file.verified_by);
+  const paths = file.previous_path ? `${label(file.previous_path, file.previous_verified_by)} → ${current}` : current;
+  return `- ${file.content_excluded ? "Git metadata only" : "Skipped rename"} — ${paths}`;
+}
+
+export function renderArtifactCoverage(result) {
+  const metadata = result.metadata_only_files ?? [];
+  const partial = metadata.filter((file) => file.content_excluded);
+  const skipped = (result.skipped_files ?? []).filter((file) => file?.reason === "regenerable-artifact");
+  const count = skipped.length + partial.length;
+  const metadataNotice = metadata.length
+    ? [
+        `The review covered only Git metadata for ${metadata.length} generated ${metadata.length === 1 ? "file" : "files"}.`
+      ]
+    : [];
+  if (!count) return { count, metadataNotice, lines: [] };
+
+  const checks = new Set();
+  for (const file of [...partial, ...skipped]) {
+    checks.add(file.verified_by);
+    if (file.previous_path) checks.add(file.previous_verified_by);
+  }
+  const names = [...checks].sort(compareStrings).map(artifactText);
+  const lines = [
+    `Generated content excluded for ${count} ${count === 1 ? "file" : "files"}. Check the regeneration results in GitHub Checks: ${names.join(", ")}.`
+  ];
+  const details = [...partial, ...skipped.filter((file) => file.previous_path)];
+  let remainingBytes = 8 * 1024;
+  for (const file of details) {
+    const row = artifactDetail(file);
+    remainingBytes -= Buffer.byteLength(row) + 1;
+    if (remainingBytes < 0) break;
+    lines.push(row);
+  }
+  lines.push("", "See the result artifact for all excluded paths and their checks.");
+  return { count, metadataNotice, lines };
+}
+
+function reviewHeadline(findingCount, { allSkipped, onlyMetadata, published }) {
+  if (!findingCount && allSkipped) return ["AI review skipped all changed files."];
+  if (!findingCount && onlyMetadata) return [];
+  const noun = findingCount === 1 ? "finding" : "findings";
+  if (published) return [`This run reported ${findingCount} verified ${noun}.`];
+  if (findingCount) return [`Found ${findingCount} high-confidence security ${noun}.`];
+  return ["No reportable security findings were identified. This is not a guarantee that the change is secure."];
+}
+
 export function renderComment(result, historyNotice, comparison) {
   assert(Array.isArray(result.findings), "comment findings must be an array");
   assert(
@@ -98,9 +151,15 @@ export function renderComment(result, historyNotice, comparison) {
   );
   const unclassified = result.dependency_review?.unclassified ?? 0;
   assert(Number.isSafeInteger(unclassified) && unclassified >= 0, "invalid unclassified dependency count");
-  for (const field of ["skipped_files", "lockfile_source_changes"]) {
+  for (const field of ["skipped_files", "metadata_only_files", "lockfile_source_changes"]) {
     assert(result[field] === undefined || Array.isArray(result[field]), "comment metadata must contain arrays");
   }
+  const skipped = result.skipped_files ?? [];
+  const binaryAssets = skipped.filter((file) => file?.reason === "verified-binary-asset").length;
+  const metadataCount = result.metadata_only_files?.length ?? 0;
+  const onlyMetadata = metadataCount > 0 && metadataCount === result.eligible_files?.length;
+  const coverage = renderArtifactCoverage(result);
+  const allSkipped = skipped.length > 0 && result.eligible_files?.length === 0 && result.reviewed_units?.length === 0;
   const warnings = result.review_warnings ?? [];
   const submodules = result.submodule_changes ?? [];
   assert(Array.isArray(warnings) && Array.isArray(submodules), "invalid review warnings");
@@ -114,8 +173,6 @@ export function renderComment(result, historyNotice, comparison) {
     runLink = `[Workflow run](${result.run_url}).`;
   }
 
-  const count = result.findings.length;
-  const noun = count === 1 ? "finding" : "findings";
   const history =
     historyNotice === undefined
       ? ""
@@ -125,22 +182,28 @@ export function renderComment(result, historyNotice, comparison) {
           result.findings.filter((finding) => finding.severity === "HIGH").map((finding) => finding.fingerprint)
         );
   const reserved = history ? MAX_HISTORY_BYTES - Buffer.byteLength(history) : 0;
-  const verdict = count
-    ? `Found ${count} high-confidence security ${noun}.`
-    : "No reportable security findings were identified. This is not a guarantee that the change is secure.";
   const lines = [
     COMMENT_MARKER,
     ...(comparison?.stamp ? [comparison.stamp] : []),
     "## AI security review",
     "",
-    history ? `This run reported ${count} verified ${noun}.` : verdict,
-    ...(result.head_sha ? [`Reviewed commit: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`] : []),
+    ...reviewHeadline(result.findings.length, { allSkipped, onlyMetadata, published: historyNotice !== undefined }),
+    ...coverage.metadataNotice,
+    ...(result.head_sha
+      ? [`${allSkipped ? "Commit" : "Reviewed commit"}: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`]
+      : []),
     ...(history
-      ? [`Reviewed base: \`${safeMarkdownText(result.base_sha.slice(0, 12))}\` on ${displayRef(comparison.baseRef)}.`]
+      ? [
+          `${allSkipped ? "Base" : "Reviewed base"}: \`${safeMarkdownText(result.base_sha.slice(0, 12))}\` on ${displayRef(comparison.baseRef)}.`
+        ]
       : []),
     ...(history ? ["", history, ""] : []),
     ...(Array.isArray(result.eligible_files) && Array.isArray(result.reviewed_units)
-      ? [`Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`]
+      ? [
+          metadataCount
+            ? `Files sent for review: ${result.eligible_files.length}. Review units: ${result.reviewed_units.length}.`
+            : `Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`
+        ]
       : []),
     ...(typeof result.verifier_ran === "boolean"
       ? [
@@ -161,9 +224,10 @@ export function renderComment(result, historyNotice, comparison) {
         ]
       : []),
     ...(runLink ? [runLink] : []),
-    ...(result.skipped_files?.length
-      ? [`Verified binary assets excluded from model review: ${result.skipped_files.length}. See the result artifact.`]
+    ...(binaryAssets
+      ? [`Verified binary assets excluded from model review: ${binaryAssets}. See the result artifact.`]
       : []),
+    ...coverage.lines,
     ...(result.lockfile_source_changes?.length
       ? [
           `Recognized lockfile source changes checked: ${result.lockfile_source_changes.length}. See the result artifact.`

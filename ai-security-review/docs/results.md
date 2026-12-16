@@ -13,6 +13,14 @@ A completed review identifies the reviewed commit, coverage, verified findings, 
 candidate verification ran. It also states the active finding policy. No findings means that no reportable finding
 survived this run's review and filtering; see the [security limitations](security-model.md#limitations).
 
+When all changed files are excluded, the comment opens with “AI review skipped all changed files.” If the review covered
+only Git metadata, the comment says so. For example, the model may review a change to the executable bit while a
+regeneration check covers the changed JSON. Both summaries keep previously recorded HIGH findings visible.
+
+The PR comment and job summary name the configured regeneration checks. Open them in GitHub Checks to verify their
+results. For a rename, check both the removal of the old output and the addition of the new one. Long path lists may be
+shortened. The result artifact retains every path and its configured check.
+
 For a given head, base commit, and target branch, the summary keeps the newest published verdict from the same caller
 workflow. An older run or verification attempt can add to its finding history. The first time the engine publishes a
 verified HIGH, it also posts the full finding in a separate PR comment. That comment keeps the original title, location,
