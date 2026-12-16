@@ -477,7 +477,6 @@ jobs:
             echo "Published findings: ${FINDING_COUNT}"
             echo "New lockfile sources validated: ${LOCKFILE_SOURCE_COUNT}"
             echo "Verified binary assets skipped: ${SKIPPED_FILE_COUNT}"
-            echo "Regenerable artifacts skipped: ${REGENERABLE_ARTIFACT_COUNT}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload complete review result

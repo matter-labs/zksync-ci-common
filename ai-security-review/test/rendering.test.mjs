@@ -32,7 +32,7 @@ test("comment counts binary assets and regenerable artifacts separately", () => 
     ]
   });
   assert.match(comment, /Verified binary assets excluded from model review: 1\./u);
-  assert.match(comment, /Regenerable artifacts excluded from model review: 2\./u);
+  assert.match(comment, /Generated content excluded for 2 files\./u);
   assert.match(comment, /GitHub Checks: pre-merge-checks\./u);
   const skipped_files = [
     { path: "generated/a", reason: "regenerable-artifact", verified_by: "verify @team" },
@@ -55,6 +55,30 @@ test("comment counts binary assets and regenerable artifacts separately", () => 
   });
   assert.match(binaries, /AI review skipped all changed files/u);
   assert.doesNotMatch(binaries, /GitHub Checks/u);
+});
+
+test("regenerable coverage bounds and sanitizes path details while retaining every check", () => {
+  const secret = "ghp_" + "a".repeat(24);
+  const comment = renderComment({
+    findings: [],
+    eligible_files: ["generated/current.json", "src/main.js"],
+    reviewed_units: ["unit-0001", "unit-0002"],
+    metadata_only_files: [{ path: "generated/current.json", verified_by: "build", content_excluded: true }],
+    skipped_files: Array.from({ length: 200 }, (_, index) => ({
+      reason: "regenerable-artifact",
+      previous_path: `old/@team/${secret}.json`,
+      previous_verified_by: "build",
+      path: `new/${"x".repeat(400)}/${index}.json`,
+      verified_by: index === 199 ? "last" : "build"
+    }))
+  });
+  assert.ok(Buffer.byteLength(comment) <= 60_000);
+  assert.match(comment, /Generated content excluded for 201 files/u);
+  assert.match(comment, /GitHub Checks: build, last\./u);
+  assert.match(comment, /Git metadata only.*generated\/current.json/u);
+  assert.match(comment, /REDACTED GITHUB TOKEN/u);
+  assert.doesNotMatch(comment, /@team|ghp_|199\.json/u);
+  assert.match(comment, /result artifact for all excluded paths/u);
 });
 
 test("comment rendering neutralizes mentions and markup", () => {

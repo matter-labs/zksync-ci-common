@@ -105,9 +105,9 @@ request merge base.
 For paths matching the base configuration's `regenerableArtifacts`, the engine excludes ordinary generated contents. It
 reviews changes to symlink targets, file types and executable bits using Git metadata from the compared commits. For a
 detected rename, both paths must match. Copies and undetected renames can appear as additions. Lockfiles, submodule
-pointers, `.github/` files and trusted context files stay in review. The engine records each exclusion and its
-configured check name. The repository enforces that check. See
-[regenerable artifacts](configuration.md#skip-regenerable-artifacts).
+pointers, `.github/` files and trusted context files stay in review. The engine reports excluded content even when it
+reviews metadata for the same file. It records both paths and their configured checks for excluded renames. The
+repository enforces the checks. See [regenerable artifacts](configuration.md#skip-regenerable-artifacts).
 
 Submodule diffs use `--ignore-submodules=none`, regardless of the PR's `.gitmodules` settings. Preparation independently
 compares mode-160000 entries from the merge-base and head trees, including additions, deletions, renames, and mode

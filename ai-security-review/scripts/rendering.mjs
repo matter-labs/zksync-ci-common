@@ -46,6 +46,58 @@ function commentFooter(omittedFindings, failOnFindings) {
   ];
 }
 
+function artifactText(value) {
+  return safeMarkdownText(value.replace(/\p{Cf}/gu, " ")).replace(/[*_~|]/gu, "\\$&");
+}
+
+function artifactDetail(file) {
+  const label = (filePath, check) => `${artifactText(filePath)} (${artifactText(check)})`;
+  const current = label(file.path, file.verified_by);
+  const paths = file.previous_path ? `${label(file.previous_path, file.previous_verified_by)} → ${current}` : current;
+  return `- ${file.content_excluded ? "Git metadata only" : "Skipped rename"} — ${paths}`;
+}
+
+export function renderArtifactCoverage(result) {
+  const metadata = result.metadata_only_files ?? [];
+  const partial = metadata.filter((file) => file.content_excluded);
+  const skipped = (result.skipped_files ?? []).filter((file) => file?.reason === "regenerable-artifact");
+  const count = skipped.length + partial.length;
+  const metadataNotice = metadata.length
+    ? [
+        `The review covered only Git metadata for ${metadata.length} generated ${metadata.length === 1 ? "file" : "files"}.`
+      ]
+    : [];
+  if (!count) return { count, metadataNotice, lines: [] };
+
+  const checks = new Set();
+  for (const file of [...partial, ...skipped]) {
+    checks.add(file.verified_by);
+    if (file.previous_path) checks.add(file.previous_verified_by);
+  }
+  const names = [...checks].sort(compareStrings).map(artifactText);
+  const lines = [
+    `Generated content excluded for ${count} ${count === 1 ? "file" : "files"}. Check the regeneration results in GitHub Checks: ${names.join(", ")}.`
+  ];
+  const details = [...partial, ...skipped.filter((file) => file.previous_path)];
+  let remainingBytes = 8 * 1024;
+  for (const file of details) {
+    const row = artifactDetail(file);
+    remainingBytes -= Buffer.byteLength(row) + 1;
+    if (remainingBytes < 0) break;
+    lines.push(row);
+  }
+  lines.push("", "See the result artifact for all excluded paths and their checks.");
+  return { count, metadataNotice, lines };
+}
+
+function reviewHeadline(findingCount, allSkipped, onlyMetadata) {
+  if (findingCount)
+    return [`Found ${findingCount} high-confidence security ${findingCount === 1 ? "finding" : "findings"}.`];
+  if (allSkipped) return ["AI review skipped all changed files."];
+  if (onlyMetadata) return [];
+  return ["No reportable security findings were identified. This is not a guarantee that the change is secure."];
+}
+
 export function renderComment(result) {
   assert(Array.isArray(result.findings), "comment findings must be an array");
   assert(
@@ -54,15 +106,14 @@ export function renderComment(result) {
   );
   const unclassified = result.dependency_review?.unclassified ?? 0;
   assert(Number.isSafeInteger(unclassified) && unclassified >= 0, "invalid unclassified dependency count");
-  for (const field of ["skipped_files", "lockfile_source_changes"]) {
+  for (const field of ["skipped_files", "metadata_only_files", "lockfile_source_changes"]) {
     assert(result[field] === undefined || Array.isArray(result[field]), "comment metadata must contain arrays");
   }
   const skipped = result.skipped_files ?? [];
   const binaryAssets = skipped.filter((file) => file?.reason === "verified-binary-asset").length;
-  const regenerableArtifacts = skipped.filter((file) => file?.reason === "regenerable-artifact");
-  const checkNames = [...new Set(regenerableArtifacts.map((file) => file.verified_by))]
-    .sort(compareStrings)
-    .map(safeMarkdownText);
+  const metadataCount = result.metadata_only_files?.length ?? 0;
+  const onlyMetadata = metadataCount > 0 && metadataCount === result.eligible_files?.length;
+  const coverage = renderArtifactCoverage(result);
   const allSkipped = skipped.length > 0 && result.eligible_files?.length === 0 && result.reviewed_units?.length === 0;
   const warnings = result.review_warnings ?? [];
   const submodules = result.submodule_changes ?? [];
@@ -81,16 +132,17 @@ export function renderComment(result) {
     COMMENT_MARKER,
     "## AI security review",
     "",
-    result.findings.length
-      ? `Found ${result.findings.length} high-confidence security ${result.findings.length === 1 ? "finding" : "findings"}.`
-      : allSkipped
-        ? "AI review skipped all changed files."
-        : "No reportable security findings were identified. This is not a guarantee that the change is secure.",
+    ...reviewHeadline(result.findings.length, allSkipped, onlyMetadata),
+    ...coverage.metadataNotice,
     ...(result.head_sha
       ? [`${allSkipped ? "Commit" : "Reviewed commit"}: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`]
       : []),
     ...(Array.isArray(result.eligible_files) && Array.isArray(result.reviewed_units)
-      ? [`Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`]
+      ? [
+          metadataCount
+            ? `Files sent for review: ${result.eligible_files.length}. Review units: ${result.reviewed_units.length}.`
+            : `Reviewed ${result.eligible_files.length} files across ${result.reviewed_units.length} units.`
+        ]
       : []),
     ...(typeof result.verifier_ran === "boolean"
       ? [
@@ -114,11 +166,7 @@ export function renderComment(result) {
     ...(binaryAssets
       ? [`Verified binary assets excluded from model review: ${binaryAssets}. See the result artifact.`]
       : []),
-    ...(regenerableArtifacts.length
-      ? [
-          `Regenerable artifacts excluded from model review: ${regenerableArtifacts.length}. See the result artifact for paths. Check the regeneration results in GitHub Checks: ${checkNames.join(", ")}.`
-        ]
-      : []),
+    ...coverage.lines,
     ...(result.lockfile_source_changes?.length
       ? [
           `Recognized lockfile source changes checked: ${result.lockfile_source_changes.length}. See the result artifact.`

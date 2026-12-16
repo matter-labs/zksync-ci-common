@@ -53,7 +53,7 @@ Create `.github/ai-security-review.json` using the [schema](../schemas/repositor
 | `groupRoots`             | Directories for grouping related changes into batches.                          |
 | `allowedLockfileHosts`   | Additional approved registry hosts.                                             |
 | `allowedLockfileSources` | Exact approved HTTPS repository origins, without a trailing slash or `.git`.    |
-| `regenerableArtifacts`   | Generated outputs that CI regenerates and verifies; excluded from model review. |
+| `regenerableArtifacts`   | Generated outputs that a required CI check rebuilds and independently verifies. |
 
 Configuration and context come from the PR base commit, not its head. These settings cannot remove mandatory profiles.
 Completeness checks cover every changed file except configured [regenerable artifacts](#skip-regenerable-artifacts). An
@@ -113,13 +113,22 @@ Set `verifiedBy` to the required check's name. The engine reports this name. Git
 repository's merge rules. For a directory pattern, the check must reject unexpected files as well as missing or stale
 outputs. A clean rebuild followed by a comparison of the entire directory covers all three cases.
 
-Keep patterns narrow. For a rename detected by Git, both paths must match. Copies and undetected renames can appear as
-new files, which the engine matches by destination alone. For matching artifacts the engine still reviews symlink
-targets, file-type changes, and executable-bit changes as Git metadata.
+Keep patterns narrow. For a rename detected by Git, both paths must match. The engine counts the rename once and records
+the check for each path. Copies and undetected renames can appear as new files, which the engine matches by destination
+alone.
 
-Lockfiles, submodule pointers, files under `.github/` and configured context files stay in review. The changed-file
-manifest lists all paths. The result records excluded outputs in `skipped_files` with reason `regenerable-artifact` and
-the configured check name. The PR comment and job summary count these outputs separately from binary assets.
+Lockfiles, submodule pointers, files under `.github/` and configured context files stay in review. The engine also
+reviews symlink targets, file types and executable bits on generated paths. The manifest and result distinguish two
+cases.
+
+- `skipped_files` records fully excluded outputs with reason `regenerable-artifact`.
+- `metadata_only_files` identifies generated files in `eligible_files` for which the model received only Git metadata.
+  When a PR changes both contents and permissions, `content_excluded` is true. A permission change alone leaves it
+  false.
+
+Each generated output pairs `path` with `verified_by`. For detected renames, `previous_path` and `previous_verified_by`
+describe the original output. The verify action counts fully excluded generated files and metadata-only entries with
+`content_excluded` in `regenerable_artifact_count`. Binary assets have a separate count.
 
 ## Select Profiles
 

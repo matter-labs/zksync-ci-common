@@ -194,21 +194,19 @@ function loadTrustedContext(config) {
 const range = `${baseSha}...${headSha}`;
 
 function changedFiles() {
-  const tokens = runGitDiff(["--raw", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
+  const tokens = runGitDiff(["--raw", "--no-abbrev", "-z", "--diff-filter=ACDMRTUXB", range]).split("\0");
   const files = [];
   for (let index = 0; index < tokens.length; ) {
     const header = tokens[index];
     if (!header) break;
-    const [oldMode, newMode, , , status] = header.slice(1).split(" ");
+    const [oldMode, newMode, oldBlob, newBlob, status] = header.slice(1).split(" ");
     const changeType = CHANGE_TYPES.get(status[0]);
     if (!changeType) throw new Error(`unrecognized git status: ${status}`);
-    if (status[0] === "R" || status[0] === "C") {
-      files.push({ path: tokens[index + 2], oldPath: tokens[index + 1], changeType, oldMode, newMode });
-      index += 3;
-    } else {
-      files.push({ path: tokens[index + 1], oldPath: null, changeType, oldMode, newMode });
-      index += 2;
-    }
+    const hasOldPath = status[0] === "R" || status[0] === "C";
+    const oldPath = hasOldPath ? tokens[index + 1] : null;
+    const filePath = tokens[index + (hasOldPath ? 2 : 1)];
+    files.push({ path: filePath, oldPath, changeType, oldMode, newMode, blobChanged: oldBlob !== newBlob });
+    index += hasOldPath ? 3 : 2;
   }
   return files.sort((left, right) => compareStrings(left.path, right.path));
 }
@@ -365,12 +363,17 @@ function isAlwaysReviewedPath(filePath, alwaysReviewed) {
 
 // Git supplies an old path for detected renames. Copies can appear as additions.
 function regenerableArtifactFor(file, config, alwaysReviewed) {
-  const entryFor = (filePath) =>
-    config.regenerableArtifacts.find((entry) => entry.paths.some((pattern) => matchesGlob(pattern, filePath)));
-  const paths = file.oldPath && file.oldPath !== file.path ? [file.path, file.oldPath] : [file.path];
-  if (paths.some((filePath) => isAlwaysReviewedPath(filePath, alwaysReviewed))) return null;
-  if (!paths.every((filePath) => entryFor(filePath))) return null;
-  return entryFor(file.path);
+  const entryFor = (filePath) => {
+    if (isAlwaysReviewedPath(filePath, alwaysReviewed)) return null;
+    return config.regenerableArtifacts.find((entry) => entry.paths.some((pattern) => matchesGlob(pattern, filePath)));
+  };
+  const current = entryFor(file.path);
+  if (!current) return null;
+  const artifact = { path: file.path, verified_by: current.verifiedBy };
+  if (!file.oldPath || file.oldPath === file.path) return artifact;
+  const previous = entryFor(file.oldPath);
+  if (!previous) return null;
+  return { ...artifact, previous_path: file.oldPath, previous_verified_by: previous.verifiedBy };
 }
 
 function artifactMetadataPatch(file) {
@@ -392,6 +395,7 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
   const units = [];
   const eligibleFiles = [];
   const skippedFiles = [];
+  const metadataOnlyFiles = [];
   const recordedLockfileSources = [];
   const dependencyChanges = [];
   const profileRouting = [];
@@ -407,8 +411,13 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
     const artifactPatch = regenerable ? artifactMetadataPatch(file) : null;
     const metadataOnly = artifactPatch !== null;
     if (regenerable && !metadataOnly) {
-      skippedFiles.push({ path: filePath, reason: "regenerable-artifact", verified_by: regenerable.verifiedBy });
+      skippedFiles.push({ ...regenerable, reason: "regenerable-artifact" });
       continue;
+    }
+    if (metadataOnly) {
+      const hasRegularFile = file.oldMode.startsWith("100") || file.newMode.startsWith("100");
+      const contentExcluded = hasRegularFile && (file.blobChanged || file.changeType !== "modified");
+      metadataOnlyFiles.push({ ...regenerable, content_excluded: contentExcluded });
     }
 
     if (!metadataOnly && isBinaryFile(file)) {
@@ -528,6 +537,7 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
     units,
     eligibleFiles,
     skippedFiles,
+    metadataOnlyFiles,
     profileRouting,
     lockfileSourceChanges: recordedLockfileSources,
     dependencyChanges: dependencyChanges.map((change) => ({ ...change, reviewUnitId: unitByChange.get(change.id) }))
@@ -652,6 +662,7 @@ writeFileSync(
       changed_files: files.map((file) => ({ path: file.path, change: file.changeType, old_path: file.oldPath })),
       eligible_files: prepared.eligibleFiles,
       skipped_files: prepared.skippedFiles,
+      metadata_only_files: prepared.metadataOnlyFiles,
       lockfile_source_changes: prepared.lockfileSourceChanges,
       dependency_changes: prepared.dependencyChanges,
       profile_routing: prepared.profileRouting,
@@ -694,6 +705,7 @@ const plan = {
   pullRequestTitle,
   eligibleFiles: prepared.eligibleFiles,
   skippedFiles: prepared.skippedFiles,
+  metadataOnlyFiles: prepared.metadataOnlyFiles,
   lockfileSourceChanges: prepared.lockfileSourceChanges,
   dependencyChanges: prepared.dependencyChanges,
   profileRouting: prepared.profileRouting,

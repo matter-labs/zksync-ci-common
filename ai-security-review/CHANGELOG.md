@@ -7,12 +7,12 @@ changing authentication trust or callers.
 
 Regenerable artifacts:
 
-- Add the `regenerableArtifacts` repository setting. Generated outputs that a named CI check regenerates and verifies
-  are excluded from model review and reported as `regenerable-artifact` skips with that check. Lockfiles, submodule
-  pointers, `.github/` files and trusted context files always stay in review. The comment and job summary count them
-  separately from binary assets; the verify action adds a `regenerable_artifact_count` output. Symlink targets,
-  file-type changes and executable-bit changes stay in review. When all changed files are excluded, the comment says so
-  and names any configured regeneration checks.
+- Add the `regenerableArtifacts` repository setting for outputs that a required CI check rebuilds and verifies.
+  Lockfiles, submodule pointers, `.github/` files and trusted context files always stay in review.
+- Report excluded contents separately from reviewed changes to symlink targets, file types and executable bits. The PR
+  comment and job summary name the configured checks for both paths of a detected rename. The verify action counts each
+  excluded output once in `regenerable_artifact_count`, separately from binary assets. When the model skips every file,
+  the comment says so.
 
 Pre-release review fixes:
 

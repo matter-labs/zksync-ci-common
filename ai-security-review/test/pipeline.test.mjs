@@ -1038,6 +1038,119 @@ test("configured regenerable artifacts are skipped while protected paths and mov
   assert.deepEqual(manifest.skipped_files, plan.skippedFiles);
 });
 
+function reviewGeneratedFile(t, change) {
+  const root = mkdtempSync(path.join(tmpdir(), "ai-review-generated-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repository = path.join(root, "repository");
+  initRepository(repository);
+  write(
+    path.join(repository, ".github/ai-security-review.json"),
+    JSON.stringify({
+      version: 1,
+      regenerableArtifacts: [
+        { paths: ["a/**"], verifiedBy: "build-A" },
+        { paths: ["b/**"], verifiedBy: "build-B" }
+      ]
+    })
+  );
+  const file = path.join(repository, "a/output.json");
+  write(file, '{"version":1}\n');
+  const base = commitAll(repository, "fixture: generated output");
+  change(repository, file);
+  const head = commitAll(repository, "fixture: change generated output");
+  const planDirectory = path.join(root, "plan");
+  runScript("prepare.mjs", repository, prepareEnvironment(repository, base, head, planDirectory));
+  const manifest = JSON.parse(readFileSync(path.join(planDirectory, "changed-files.json"), "utf8"));
+  const patches = manifest.units.map((unit) => readFileSync(path.join(planDirectory, unit.patch_file), "utf8"));
+  const summary = path.join(root, "summary.md");
+  write(path.join(root, "candidates.json"), JSON.stringify({ candidates: [], duplicates: [] }));
+  const outputs = runScript("finalize.mjs", repository, {
+    PLAN_DIRECTORY: planDirectory,
+    VERIFICATION_DIRECTORY: root,
+    OUTPUT_DIRECTORY: root,
+    GITHUB_STEP_SUMMARY: summary
+  });
+  const result = JSON.parse(readFileSync(outputs.result_file, "utf8"));
+  assert.deepEqual(result.skipped_files, manifest.skipped_files);
+  assert.deepEqual(result.metadata_only_files, manifest.metadata_only_files);
+  return {
+    result,
+    patches,
+    count: outputs.regenerable_artifact_count,
+    comment: readFileSync(outputs.comment_file, "utf8"),
+    summary: readFileSync(summary, "utf8")
+  };
+}
+
+test("regenerable content and mode changes keep the metadata review and report the excluded content", (t) => {
+  const { result, patches, count, comment, summary } = reviewGeneratedFile(t, (_, file) => {
+    write(file, '{"version":2}\n');
+    chmodSync(file, 0o755);
+  });
+  assert.equal(patches.length, 1);
+  assert.match(patches[0], /New Git mode: 100755/u);
+  assert.doesNotMatch(patches[0], /version/u);
+  assert.deepEqual(result.skipped_files, []);
+  assert.deepEqual(result.metadata_only_files, [
+    { path: "a/output.json", verified_by: "build-A", content_excluded: true }
+  ]);
+  assert.equal(count, "1");
+  assert.doesNotMatch(comment, /skipped all changed files|Reviewed 1 files|No reportable/u);
+  for (const text of [comment, summary]) {
+    assert.match(text, /Generated content excluded for 1 file\./u);
+    assert.match(text, /Git metadata only.*a\/output\.json.*build-A/u);
+  }
+});
+
+test("a mode change alone does not count unchanged regenerable content as excluded", (t) => {
+  const { result, count, comment, summary } = reviewGeneratedFile(t, (_, file) => chmodSync(file, 0o755));
+  assert.equal(result.metadata_only_files[0].content_excluded, false);
+  assert.equal(count, "0");
+  for (const text of [comment, summary]) {
+    assert.match(text, /only Git metadata/u);
+    assert.doesNotMatch(text, /Generated content excluded|build-A/u);
+  }
+});
+
+test("a regenerable rename across rules counts once and reports both checks", (t) => {
+  const { result, patches, count, comment, summary } = reviewGeneratedFile(t, (repository) => {
+    mkdirSync(path.join(repository, "b"));
+    runGit(repository, "mv", "a/output.json", "b/output.json");
+  });
+  assert.deepEqual(patches, []);
+  assert.deepEqual(result.skipped_files, [
+    {
+      reason: "regenerable-artifact",
+      previous_path: "a/output.json",
+      previous_verified_by: "build-A",
+      path: "b/output.json",
+      verified_by: "build-B"
+    }
+  ]);
+  assert.equal(count, "1");
+  assert.match(comment, /AI review skipped all changed files/u);
+  for (const text of [comment, summary]) {
+    assert.match(text, /GitHub Checks: build-A, build-B\./u);
+    assert.match(text, /a\/output\.json.*build-A.*→.*b\/output\.json.*build-B/u);
+  }
+});
+
+test("a regenerable rename with a mode change keeps both checks alongside the reviewed mode", (t) => {
+  const { result, patches, count, comment, summary } = reviewGeneratedFile(t, (repository, file) => {
+    chmodSync(file, 0o755);
+    mkdirSync(path.join(repository, "b"));
+    runGit(repository, "mv", "a/output.json", "b/output.json");
+  });
+  assert.equal(patches.length, 1);
+  assert.match(patches[0], /New Git mode: 100755/u);
+  assert.deepEqual(result.skipped_files, []);
+  assert.equal(count, "1");
+  for (const text of [comment, summary]) {
+    assert.match(text, /Git metadata only.*a\/output\.json.*build-A.*→.*b\/output\.json.*build-B/u);
+    assert.doesNotMatch(text, /skipped all changed files/u);
+  }
+});
+
 test("regenerable artifacts keep Git modes and symlink targets in review", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ai-review-artifact-modes-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1074,6 +1187,10 @@ test("regenerable artifacts keep Git modes and symlink targets in review", (t) =
   runScript("prepare.mjs", repository, prepareEnvironment(repository, base, head, output));
   const plan = JSON.parse(readFileSync(path.join(output, "plan.json"), "utf8"));
   assert.deepEqual(plan.skippedFiles, []);
+  assert.deepEqual(
+    plan.metadataOnlyFiles.filter((file) => file.content_excluded).map((file) => file.path),
+    ["generated/to-file", "generated/to-link"]
+  );
   const expected = {
     added: ["000000", "120000", 'New symlink target: "new-target"'],
     deleted: ["120000", "000000", 'Old symlink target: "remove-me"'],
