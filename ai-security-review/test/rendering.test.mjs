@@ -57,6 +57,22 @@ test("comment counts binary assets and regenerable artifacts separately", () => 
   assert.doesNotMatch(binaries, /GitHub Checks/u);
 });
 
+test("regeneration checks and paths preserve literal backslashes and Markdown punctuation", () => {
+  const check = String.raw`build\*linux* \\_arm_ | ~archive~`;
+  const path = "generated/**output**_[1].json";
+  const comment = renderComment({
+    findings: [],
+    metadata_only_files: [{ path, verified_by: check, content_excluded: true }]
+  });
+  const walker = new Parser().parse(comment).walker();
+  let text = "";
+  for (let event; (event = walker.next()); ) {
+    if (event.node.type === "text") text += event.node.literal;
+  }
+  assert.ok(text.includes(`GitHub Checks: ${check}.`));
+  assert.ok(text.includes(`${path} (${check})`));
+});
+
 test("regenerable coverage bounds and sanitizes path details while retaining every check", () => {
   const secret = "ghp_" + "a".repeat(24);
   const comment = renderComment({

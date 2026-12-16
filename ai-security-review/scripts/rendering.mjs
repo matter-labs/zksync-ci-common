@@ -16,9 +16,9 @@ export function renderPlanPrompt(template, planDirectory, sourceDirectory) {
   ].join("\n\n");
 }
 
-function safeMarkdownText(value) {
+function safeMarkdownText(value, { artifactLabel = false } = {}) {
+  const punctuation = artifactLabel ? /[\\`[\]()!*_~|]/gu : /[\\`[\]()!]/gu;
   return redactSecretMaterial(value)
-    .replace(/\\/gu, "\\\\")
     .replace(/&/gu, "&amp;")
     .replace(/</gu, "&lt;")
     .replace(/>/gu, "&gt;")
@@ -26,7 +26,7 @@ function safeMarkdownText(value) {
     .replace(/:\/\//gu, ":&#8203;//")
     .replace(/\/\//gu, "/&#8203;/")
     .replace(/\bwww\./giu, "www&#8203;.")
-    .replace(/[`[\]()!]/gu, "\\$&")
+    .replace(punctuation, "\\$&")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -47,7 +47,7 @@ function commentFooter(omittedFindings, failOnFindings) {
 }
 
 function artifactText(value) {
-  return safeMarkdownText(value.replace(/\p{Cf}/gu, " ")).replace(/[*_~|]/gu, "\\$&");
+  return safeMarkdownText(value.replace(/\p{Cf}/gu, " "), { artifactLabel: true });
 }
 
 function artifactDetail(file) {
