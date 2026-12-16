@@ -6,7 +6,9 @@ decide how bot and fork PRs will obtain a supported review.
 ## Install the Required-Review Caller
 
 During [caller generation](../README.md#create-a-repository-caller), choose `required-review` as the final argument.
-Install it instead of another caller, not alongside one. It reviews non-draft same-repository PRs and merge groups.
+Install a single caller for the repository. It reviews non-draft same-repository PRs and merge groups. Its `edited`
+trigger covers retargeting and also starts a fresh review on title or description edits. Existing callers need this
+trigger when upgrading the engine pin.
 
 The template sets `fail_on_findings: true` and adds a stable `AI security review required` job. That job accepts only a
 successful reusable-workflow result, including when the review is skipped or cancelled. Its five-minute timeout applies

@@ -1,16 +1,20 @@
 import { ReviewValidationError } from "./review-diagnostics.mjs";
-import { createHash } from "node:crypto";
 import { assert } from "./assert.mjs";
 import { redactSecretMaterial } from "./redaction.mjs";
 import { changedLineRanges } from "./review-planning.mjs";
 import { dependencyReviewSummary } from "./dependency-context.mjs";
-import { CANDIDATE_SCHEMA, MAX_BATCH_UNITS, MAX_VERIFIABLE_CANDIDATES, VERDICT_SCHEMA } from "./review-contract.mjs";
+import {
+  CANDIDATE_SCHEMA,
+  findingFingerprint,
+  MAX_BATCH_UNITS,
+  MAX_VERIFIABLE_CANDIDATES,
+  VERDICT_SCHEMA
+} from "./review-contract.mjs";
 
 const UNIT_REVIEW_SCHEMA = CANDIDATE_SCHEMA.properties.unit_reviews.items;
 const FINDING_SCHEMA = CANDIDATE_SCHEMA.properties.findings.items;
 const VERDICT_ITEM_SCHEMA = VERDICT_SCHEMA.properties.verdicts.items;
 const MAX_BATCH_FINDINGS = CANDIDATE_SCHEMA.properties.findings.maxItems;
-const FINGERPRINT_LENGTH = VERDICT_ITEM_SCHEMA.properties.fingerprint.maxLength;
 const FINGERPRINT_PATTERN = new RegExp(VERDICT_ITEM_SCHEMA.properties.fingerprint.pattern, "u");
 
 const MAX_RECORDED_FILTERED_CANDIDATES = 200;
@@ -145,8 +149,7 @@ export function validateCandidateOutput(value, batch) {
       impact: findingText("impact"),
       remediation: findingText("remediation")
     };
-    const key = `${normalized.file}\n${normalized.line}\n${normalized.title.toLowerCase().replace(/\s+/gu, " ")}`;
-    return { ...normalized, fingerprint: createHash("sha256").update(key).digest("hex").slice(0, FINGERPRINT_LENGTH) };
+    return { ...normalized, fingerprint: findingFingerprint(file, finding.line, normalized.title) };
   });
   for (const review of unitReviews) {
     const hasFinding = candidates.some((candidate) => candidate.unit_id === review.unit_id);

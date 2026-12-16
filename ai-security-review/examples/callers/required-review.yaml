@@ -2,7 +2,7 @@ name: AI Security Review
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   merge_group:
     types: [checks_requested]
 

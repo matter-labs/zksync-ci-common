@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { reviewStageFailure } from "../scripts/review-stage-failure.mjs";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../scripts/assert-complete.mjs", import.meta.url));
@@ -44,6 +45,26 @@ test("completion rejects forks, cancellation, skipped work, and publication fail
   }
 });
 
+test("completion identifies the upstream job before requiring its outputs", () => {
+  for (const [overrides, stage] of [
+    [
+      { PREPARE_RESULT: "failure", HAS_BATCHES: "", REVIEW_RESULT: "skipped", VERIFY_RESULT: "skipped" },
+      "Prepare review plan"
+    ],
+    [
+      { PREPARE_CLI_RESULT: "cancelled", REVIEW_RESULT: "skipped", VERIFY_RESULT: "skipped" },
+      "Prepare pinned Claude CLI"
+    ],
+    [{ REVIEW_RESULT: "failure", VERIFY_RESULT: "skipped" }, "Review batches"],
+    [{ VERIFY_RESULT: "failure" }, "Verify candidates"],
+    [{ HAS_BATCHES: "" }, "Prepare review plan"]
+  ]) {
+    const result = complete(overrides);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(stage), result.stderr);
+  }
+});
+
 test("finding enforcement is opt-in and runs after successful review and publication", () => {
   for (const event of [{}, { EVENT_NAME: "merge_group", PUBLISH_RESULT: "skipped" }]) {
     assert.equal(complete({ ...event, FINDING_COUNT: "2" }).status, 0);
@@ -63,4 +84,16 @@ test("finding enforcement fails closed on a missing or malformed count and inval
     assert.match(result.stderr, /FINDING_COUNT/u);
   }
   assert.notEqual(complete({ FAIL_ON_FINDINGS: "yes" }).status, 0);
+});
+
+test("stage diagnostics expose only fixed labels for unexpected status values", () => {
+  for (const [field, stage] of [
+    ["PREPARE_RESULT", "Prepare review plan"],
+    ["PREPARE_CLI_RESULT", "Prepare pinned Claude CLI"],
+    ["HAS_BATCHES", "Prepare review plan"],
+    ["REVIEW_RESULT", "Review batches"],
+    ["VERIFY_RESULT", "Verify candidates"]
+  ]) {
+    assert.equal(reviewStageFailure({ ...successfulPullRequest, [field]: "private diagnostic fixture" }), stage);
+  }
 });

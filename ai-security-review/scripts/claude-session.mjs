@@ -18,7 +18,7 @@ export function createClaudeSession({ sourceDirectory, engineRoot, temporaryDire
   const settingsFile = path.join(workingDirectory, "settings.json");
   const deniedPaths = [path.join(source, ".git"), engine];
   const settings = {
-    env: { DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1" },
+    env: { DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", ENABLE_TOOL_SEARCH: "false" },
     permissions: { deny: deniedPaths.flatMap((entry) => [`Read(/${entry})`, `Read(/${entry}/**)`]) }
   };
   writeFileSync(settingsFile, `${JSON.stringify(settings)}\n`, { mode: 0o600 });

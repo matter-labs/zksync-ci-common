@@ -43,7 +43,7 @@ test("comment counts binary assets and regenerable artifacts separately", () => 
   const skipped = renderComment(coverage);
   assert.match(skipped, /## AI security review\n\nAI review skipped all changed files\./u);
   assert.doesNotMatch(skipped, /No reportable|binary assets|@team/u);
-  assert.match(skipped, /GitHub Checks: build, verify @&#8203;team\./u);
+  assert.match(skipped, /GitHub Checks: build, verify @\u200bteam\./u);
   assert.match(
     renderComment({ ...coverage, eligible_files: ["src/app.js"], reviewed_units: ["unit-0001"] }),
     /No reportable/u

@@ -50,6 +50,14 @@ withValidationDiagnostics("verifier", () => {
   result.fail_on_findings = failOnFindings;
   result.verifier_session = verifierSession;
   if (process.env.RUN_URL) result.run_url = process.env.RUN_URL;
+  const attempt = process.env.GITHUB_RUN_ATTEMPT;
+  if (result.run_url && attempt !== undefined) {
+    const number = Number(attempt);
+    if (!Number.isSafeInteger(number) || number < 1 || String(number) !== attempt) {
+      throw new Error("Invalid verification attempt.");
+    }
+    result.run_attempt = number;
+  }
   const comment = renderComment(result);
   mkdirSync(outputDirectory, { recursive: true });
   const resultFile = path.join(outputDirectory, "result.json");

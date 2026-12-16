@@ -39,6 +39,8 @@ test("caller examples generate immutable pins without inherited secrets or fork 
     assert.equal(job.if.includes("!github.event.pull_request.draft"), template !== "labelled-drafts");
     assert.equal(job.if.includes("contains("), template === "labelled-drafts");
     assert.equal(Boolean(workflow.on.merge_group), ["merge-queue", "required-review"].includes(template));
+    assert.ok(workflow.on.pull_request.types.includes("edited"));
+    assert.equal(job.if.includes("github.event.changes.base"), template !== "required-review");
     assert.equal(workflow.on.pull_request.types.includes("labeled"), template === "labelled-drafts");
     const again = spawnSync(process.execPath, [generator, "b".repeat(40), template], { cwd, encoding: "utf8" });
     assert.notEqual(again.status, 0);
@@ -109,6 +111,8 @@ test("labelled drafts review the selected label and pushes without repeating unr
   );
   const condition = new Script(expression);
   for (const scenario of [
+    { action: "edited", changes: { base: { ref: { from: "old" } } }, expected: true },
+    { action: "edited", changes: { title: { from: "old" } }, expected: false },
     { action: "opened", expected: true },
     { action: "reopened", expected: true },
     { action: "synchronize", expected: true },
@@ -125,6 +129,7 @@ test("labelled drafts review the selected label and pushes without repeating unr
       actor: scenario.actor ?? "maintainer",
       event: {
         action: scenario.action,
+        changes: scenario.changes,
         label: { name: scenario.label },
         pull_request: {
           draft: scenario.draft ?? true,
@@ -176,5 +181,17 @@ test("caller generation rejects moving refs, malformed pins and arbitrary templa
     const result = spawnSync(process.execPath, [generator, ...args], { cwd, encoding: "utf8" });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Usage:/u);
+  }
+});
+
+test("ignored metadata edits cannot replace a queued advisory review", () => {
+  for (const template of ["pull-requests", "labelled-drafts", "merge-queue"]) {
+    const workflow = parse(readFileSync(new URL(`../examples/callers/${template}.yaml`, import.meta.url), "utf8"));
+    const group = (action, changes = {}) =>
+      workflow.concurrency.group.replace(/\$\{\{ (.+?) \}\}/gu, (_, expression) =>
+        new Script(expression).runInNewContext({ github: { event: { action, changes, pull_request: { number: 42 } } } })
+      );
+    assert.equal(group("synchronize"), group("edited", { base: { ref: { from: "release" } } }));
+    assert.notEqual(group("synchronize"), group("edited", { title: { from: "original" } }));
   }
 });

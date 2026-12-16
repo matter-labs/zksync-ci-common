@@ -1,7 +1,13 @@
 import path from "node:path";
 import { compareStrings } from "./ordering.mjs";
 import { assert } from "./assert.mjs";
-import { assertCommentBody, COMMENT_MARKER, MAX_COMMENT_BYTES } from "./comment-contract.mjs";
+import {
+  assertCommentBody,
+  COMMENT_MARKER,
+  MAX_COMMENT_BYTES,
+  MAX_HISTORY_BYTES,
+  summaryHistory
+} from "./comment-contract.mjs";
 import { redactSecretMaterial } from "./redaction.mjs";
 
 export const PLAN_ROOT_TOKEN = "{{PLAN_ROOT}}";
@@ -22,13 +28,43 @@ function safeMarkdownText(value, { artifactLabel = false } = {}) {
     .replace(/&/gu, "&amp;")
     .replace(/</gu, "&lt;")
     .replace(/>/gu, "&gt;")
-    .replace(/@/gu, "@&#8203;")
+    .replace(/@/gu, "@\u200b")
     .replace(/:\/\//gu, ":&#8203;//")
     .replace(/\/\//gu, "/&#8203;/")
     .replace(/\bwww\./giu, "www&#8203;.")
     .replace(punctuation, "\\$&")
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+export function markdownCode(text) {
+  const runs = text.match(/`+/gu) ?? [];
+  const fence = "`".repeat(1 + Math.max(0, ...runs.map((run) => run.length)));
+  const pad = /[^ ]/u.test(text) && /^[ `]|[ `]$/u.test(text) ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+function renderLocation(file, line) {
+  const displayedFile = redactSecretMaterial(file).replace(/[\r\n]/gu, " ");
+  return markdownCode(`${displayedFile}:${line}`);
+}
+
+export function renderFinding(finding) {
+  return [
+    `### ${finding.severity}: ${safeMarkdownText(finding.title)}`,
+    "",
+    `**Location:** ${renderLocation(finding.file, finding.line)} · \`${safeMarkdownText(finding.fingerprint)}\``,
+    "",
+    `**Why this is vulnerable:** ${safeMarkdownText(finding.description)}`,
+    "",
+    `**Evidence:** ${safeMarkdownText(finding.evidence)}`,
+    "",
+    `**Attack scenario:** ${safeMarkdownText(finding.attack_scenario)}`,
+    "",
+    `**Impact:** ${safeMarkdownText(finding.impact)}`,
+    "",
+    `**Suggested remediation:** ${safeMarkdownText(finding.remediation)}`
+  ].join("\n");
 }
 
 function commentFooter(omittedFindings, failOnFindings) {
@@ -44,6 +80,14 @@ function commentFooter(omittedFindings, failOnFindings) {
       : "Policy: verified findings are advisory. Source-policy violations and incomplete reviews fail the workflow.",
     ""
   ];
+}
+
+export function displayRef(ref) {
+  return markdownCode(
+    redactSecretMaterial(ref)
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .slice(0, 256)
+  );
 }
 
 function artifactText(value) {
@@ -90,15 +134,16 @@ export function renderArtifactCoverage(result) {
   return { count, metadataNotice, lines };
 }
 
-function reviewHeadline(findingCount, allSkipped, onlyMetadata) {
-  if (findingCount)
-    return [`Found ${findingCount} high-confidence security ${findingCount === 1 ? "finding" : "findings"}.`];
-  if (allSkipped) return ["AI review skipped all changed files."];
-  if (onlyMetadata) return [];
+function reviewHeadline(findingCount, { allSkipped, onlyMetadata, published }) {
+  if (!findingCount && allSkipped) return ["AI review skipped all changed files."];
+  if (!findingCount && onlyMetadata) return [];
+  const noun = findingCount === 1 ? "finding" : "findings";
+  if (published) return [`This run reported ${findingCount} verified ${noun}.`];
+  if (findingCount) return [`Found ${findingCount} high-confidence security ${noun}.`];
   return ["No reportable security findings were identified. This is not a guarantee that the change is secure."];
 }
 
-export function renderComment(result) {
+export function renderComment(result, historyNotice, comparison) {
   assert(Array.isArray(result.findings), "comment findings must be an array");
   assert(
     result.fail_on_findings === undefined || typeof result.fail_on_findings === "boolean",
@@ -128,15 +173,31 @@ export function renderComment(result) {
     runLink = `[Workflow run](${result.run_url}).`;
   }
 
+  const history =
+    historyNotice === undefined
+      ? ""
+      : summaryHistory(
+          comparison.scope,
+          historyNotice,
+          result.findings.filter((finding) => finding.severity === "HIGH").map((finding) => finding.fingerprint)
+        );
+  const reserved = history ? MAX_HISTORY_BYTES - Buffer.byteLength(history) : 0;
   const lines = [
     COMMENT_MARKER,
+    ...(comparison?.stamp ? [comparison.stamp] : []),
     "## AI security review",
     "",
-    ...reviewHeadline(result.findings.length, allSkipped, onlyMetadata),
+    ...reviewHeadline(result.findings.length, { allSkipped, onlyMetadata, published: historyNotice !== undefined }),
     ...coverage.metadataNotice,
     ...(result.head_sha
       ? [`${allSkipped ? "Commit" : "Reviewed commit"}: \`${safeMarkdownText(result.head_sha.slice(0, 12))}\`.`]
       : []),
+    ...(history
+      ? [
+          `${allSkipped ? "Base" : "Reviewed base"}: \`${safeMarkdownText(result.base_sha.slice(0, 12))}\` on ${displayRef(comparison.baseRef)}.`
+        ]
+      : []),
+    ...(history ? ["", history, ""] : []),
     ...(Array.isArray(result.eligible_files) && Array.isArray(result.reviewed_units)
       ? [
           metadataCount
@@ -196,25 +257,10 @@ export function renderComment(result) {
   });
   let renderedFindings = 0;
   for (const finding of orderedFindings) {
-    const section = [
-      `### ${finding.severity}: ${safeMarkdownText(finding.title)}`,
-      "",
-      `**Location:** \`${safeMarkdownText(finding.file)}:${finding.line}\` · \`${safeMarkdownText(finding.fingerprint)}\``,
-      "",
-      `**Why this is vulnerable:** ${safeMarkdownText(finding.description)}`,
-      "",
-      `**Evidence:** ${safeMarkdownText(finding.evidence)}`,
-      "",
-      `**Attack scenario:** ${safeMarkdownText(finding.attack_scenario)}`,
-      "",
-      `**Impact:** ${safeMarkdownText(finding.impact)}`,
-      "",
-      `**Suggested remediation:** ${safeMarkdownText(finding.remediation)}`,
-      ""
-    ];
+    const section = [renderFinding(finding), ""];
     const remaining = result.findings.length - renderedFindings - 1;
     const projected = [...lines, ...section, ...commentFooter(remaining, result.fail_on_findings)].join("\n");
-    if (Buffer.byteLength(projected, "utf8") > MAX_COMMENT_BYTES) {
+    if (Buffer.byteLength(projected, "utf8") + reserved > MAX_COMMENT_BYTES) {
       break;
     }
     lines.push(...section);

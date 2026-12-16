@@ -103,6 +103,20 @@ test("session updates are disabled and retained artifacts support reruns", () =>
       "${{ env.AI_SECURITY_REVIEW_ARTIFACT_RETENTION_DAYS }}",
       `${upload.name}: shared artifact retention`
     );
+    if (upload.name === "Upload complete review result") {
+      assert.equal(upload.with.overwrite, undefined);
+      assert.equal(upload.with.name, "ai-security-review-result-${{ github.run_id }}-${{ github.run_attempt }}");
+      assert.equal(workflow.jobs.verify.outputs.result_artifact_id, "${{ steps.result.outputs.artifact-id }}");
+      assert.equal(workflow.jobs.verify.outputs.verification_attempt, "${{ github.run_attempt }}");
+      const download = workflow.jobs.publish.steps.find((step) => step.id === "download");
+      assert.equal(download.with["artifact-ids"], "${{ needs.verify.outputs.result_artifact_id }}");
+      assert.equal(download.with["merge-multiple"], true);
+      const publish = workflow.jobs.publish.steps.find((step) => step.name === "Update security review comment");
+      assert.equal(publish.env.DOWNLOAD_RESULT, "${{ steps.download.outcome }}");
+      assert.equal(publish.env.VERIFICATION_ATTEMPT, "${{ needs.verify.outputs.verification_attempt }}");
+      assert.ok(download.if.includes("needs.verify.outputs.result_artifact_id != ''"));
+      continue;
+    }
     assert.equal(upload.with.overwrite, true, `${upload.name}: replace artifacts on reruns`);
   }
 });
@@ -225,7 +239,7 @@ test("central workflow binds its engine to the running workflow commit and bound
   assert.ok(!workflow.includes("matter-labs/zksync-ci-common/ai-security-review/actions/"));
   assert.doesNotMatch(workflow, /@main/u);
   assert.doesNotMatch(workflow, /@ai-security-review-v1/u);
-  assert.doesNotMatch(workflow, /github\.run_attempt/u);
+
   assert.doesNotMatch(workflow, /secrets: inherit/u);
   assert.match(completion, /External fork pull requests must be moved to an internal branch/u);
   assert.match(workflow, /PREPARE_CLI_RESULT/u);
@@ -241,7 +255,7 @@ test("central workflow binds its engine to the running workflow commit and bound
 test("central workflow uses an integrity-verified Claude CLI without executing its installer", () => {
   const workflow = readFileSync(`${repositoryRoot}/.github/workflows/ai-security-review.yaml`, "utf8");
   const ciWorkflow = readFileSync(`${repositoryRoot}/.github/workflows/ai-security-review-ci.yaml`, "utf8");
-  assert.match(workflow, /claude-code-linux-x64-2\.1\.296\.tgz/u);
+  assert.match(workflow, /claude-code-linux-x64-2\.1\.346\.tgz/u);
   assert.match(workflow, /CLAUDE_CLI_INTEGRITY: sha512-/u);
   assert.match(workflow, /actual !== process\.env\.CLAUDE_CLI_INTEGRITY/u);
   assert.match(workflow, /test -x "\$CLAUDE_EXECUTABLE"/u);

@@ -26,7 +26,7 @@ environment variables. Change the engine, review the revision, then update consu
 | `AI_SECURITY_REVIEW_VERIFY_MAX_BUDGET_USD`   | `20`                           | USD per verifier session.                                   |
 | `AI_SECURITY_REVIEW_MAXIMUM_UNIT_BYTES`      | `80000`                        | Maximum patch-unit bytes.                                   |
 | `AI_SECURITY_REVIEW_MAXIMUM_BATCH_BYTES`     | `160000`                       | Maximum batch bytes.                                        |
-| `CLAUDE_CLI_VERSION`                         | `2.1.296`                      | Integrity-pinned native CLI.                                |
+| `CLAUDE_CLI_VERSION`                         | `2.1.346`                      | Integrity-pinned native CLI.                                |
 | `AI_SECURITY_REVIEW_ARTIFACT_RETENTION_DAYS` | `7`                            | Days retained for every engine artifact.                    |
 | `AI_SECURITY_REVIEW_ENGINE_REPOSITORY`       | `matter-labs/zksync-ci-common` | Expected reusable workflow repository.                      |
 | `AI_SECURITY_REVIEW_OIDC_AUDIENCE`           | `https://api.anthropic.com`    | Audience used when obtaining OIDC tokens.                   |
@@ -248,6 +248,12 @@ For example, an npm `gitlab:team/library#revision` or `https://gitlab.com/team/l
 `https://gitlab.com/team/library` in `allowedLockfileSources`; approving the `gitlab.com` host is insufficient. Composer
 mirrors need the same host or repository approval as their transport requires. Unsupported mirror templates fail
 preparation and cannot be enabled by a broader allowlist.
+
+An npm workspace link such as `apps/gateway` needs no GitHub approval when the lockfile records that local package and
+marks the installed entry as a link. Matching preserves the full directory name, including trailing spaces and a literal
+`#` as in `apps/gateway#demo`. Explicit relative targets such as `./apps/gateway` also work. A bare `owner/repo` without
+a matching local package still goes through Git source checks. Dependency declarations and remote URLs are checked
+independently of the link flag.
 
 A label cannot approve a source. Use host approvals for registries and repository approvals for Git or GitHub archives;
 approving a host does not authorize all repositories there. See the

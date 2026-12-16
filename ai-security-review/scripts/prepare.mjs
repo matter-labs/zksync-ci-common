@@ -449,7 +449,7 @@ function buildUnits(files, config, manifestDirs, alwaysReviewed) {
       if (violations.length > 0) {
         const summary = violations.map(({ host, reason }) => `${host || "unknown-host"} (${reason})`).join(", ");
         throw new Error(
-          `lockfile ${filePath} introduces an unapproved source: ${summary}. Approve the registry host or exact repository origin in the base configuration in a separate pull request.`
+          `Lockfile source validation failed for ${filePath}: ${summary}. Check the dependency declaration and resolved source. Only approve a new host or repository if the dependency intentionally uses it.`
         );
       }
     }
